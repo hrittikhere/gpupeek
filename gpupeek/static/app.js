@@ -184,11 +184,13 @@ function podCell(j) {
     "</small>"
   );
 }
+function memoryPercent(d) {
+  return d.used != null && d.capacity
+    ? Math.min(100, (d.used * 100) / d.capacity)
+    : null;
+}
 function meter(d) {
-  const pct =
-    d.used != null && d.capacity
-      ? Math.min(100, (d.used * 100) / d.capacity)
-      : null;
+  const pct = memoryPercent(d);
   const title =
     "GPU " +
     d.id +
@@ -252,6 +254,7 @@ function detail(r) {
     .map((d) => {
       const j = r.verified ? r.jobs.find((j) => j.pod === d.pod) : null;
       const uid = j?.runtime?.[d.container];
+      const pct = memoryPercent(d);
       const cells = [
         "GPU " + d.id,
         names[d.state] + (d.idle ? '<small class="idle">Idle</small>' : ""),
@@ -267,7 +270,10 @@ function detail(r) {
         esc(mem(d.used)) +
           ' <span class="muted">/ ' +
           esc(mem(d.capacity)) +
-          "</span>",
+          "</span>" +
+          (pct == null
+            ? ""
+            : "<small>" + pct.toFixed(1) + "% of capacity</small>"),
         fmt(d.util, (x) => Math.round(x * 100) + "%"),
         fmt(d.temperature, (x) => x + " °C"),
         fmt(d.watts, (x) => Math.round(x) + " W"),

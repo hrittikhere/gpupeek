@@ -15,7 +15,7 @@ def example():
             ("speech", "asr-batch", "sam", "Pod label", [138, 142]),
             ("lab", "notebook", "", "", [19]),
         ],
-        [("serving", "inference-blue", "lee", "Pod annotation", [89, 97])],
+        [("serving", "inference-blue", "", "", [119, 119.6])],
     ]
     nodes = []
     for idx, work in enumerate(plan, 1):
@@ -38,7 +38,7 @@ def example():
                     source=source,
                     count=len(memory),
                     account="runner",
-                    runtime={"worker": 1000},
+                    runtime={"worker": 0 if name == "inference-blue" else 1000},
                 )
             )
             for used in memory:
@@ -50,13 +50,21 @@ def example():
                         pod=pod,
                         container="worker",
                         capacity=round(277.5 * 2**30),
-                        used=used * 2**30,
+                        used=round(used * 2**30),
                         temperature=round(32 + util * 36),
                         util=util,
                         watts=round(145 + util * 820),
                         nvlink=round(175e9 * util),
                     )
                 )
+                # This pair reproduces the worked example in the README.
+                if name == "inference-blue":
+                    devices[-1].update(
+                        util=(0.12, 0.08)[i],
+                        temperature=(32, 36)[i],
+                        watts=(300, 465)[i],
+                        nvlink=(14_200_000_000, 19_600_000_000)[i],
+                    )
         for i in range(len(devices), 4):
             devices.append(
                 dict(

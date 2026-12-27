@@ -30,7 +30,7 @@ def main():
         "--report",
         type=Path,
         metavar="DB",
-        help="Print estimated GPU-hours from a history database and exit",
+        help="Print reserved GPU-hours and per-pod DCGM statistics from SQLite and exit",
     )
     parser.add_argument(
         "--port", type=port_number, default=8794, help="Local HTTP port (default: 8794)"

@@ -12,7 +12,31 @@ python3 -m gpupeek --demo
 
 Open [127.0.0.1:8794](http://127.0.0.1:8794/) if your browser doesn't open automatically. Press Ctrl-C to stop.
 
-![GPUpeek demo showing 11 free GPUs across six nodes, five pods, memory bars and a filterable node inventory](docs/images/overview.png)
+## Features
+
+These screenshots come from the offline demo. Run `python3 -m gpupeek --demo` to explore the same nodes and pods.
+
+### Find free GPUs across nodes
+
+See how many GPUs are free, filter for nodes with capacity, and copy the names of fully free nodes. In this example, **11 of 24 GPUs** are available, but only **two nodes** can fit a job that needs four GPUs on one host.
+
+![GPUpeek showing six nodes, 11 free GPUs, five pods, memory bars and free device indices](docs/images/overview.png)
+
+### Match each GPU to a workload
+
+Expand **worker-05** to see the pod, namespace, submitter source, service account and Linux container UID. GPU 2 has 0% utilization, but the notebook still holds it. GPU 3 is free.
+
+![Expanded worker-05 with a two-GPU speech job, an idle notebook and one free device](docs/images/devices.png)
+
+### Compare per-GPU DCGM metrics
+
+On **worker-06**, the same pod holds GPUs 0 and 1. GPU 1 draws more power even though its utilization is lower in this sample. The compact view shows memory used and capacity, utilization, temperature, board power and NVLink throughput side by side for each reading.
+
+<img src="docs/images/gpu-pair.png" width="475" alt="Compact GPU cards for inference-blue showing 119.0 and 119.6 GiB used, 12% and 8% utilization, 32 and 36 degrees Celsius, 300 and 465 watts, and 14.2 and 19.6 GB/s of NVLink traffic">
+
+### Review usage over time
+
+Optionally save snapshots to SQLite and [report per-pod averages, peaks and estimated GPU-hours](#record-usage-locally). The [metric reference](#metric-reference) explains every stored field, its source and how the dashboard calculates each value.
 
 ## Connect to a cluster
 
@@ -54,11 +78,7 @@ kubectl auth can-i get pods --subresource=proxy -n gpu-operator
 
 GPUpeek discovers running pods by names, container names or app labels containing `dcgm-exporter`. It reads `/metrics` from one exporter per node on port 9400 by default. In a shared cluster, set `--exporter-namespace` to the namespace you trust. The dashboard makes no cluster changes and never executes commands in pods.
 
-## Read the device view
-
-Expand a node to see the GPU indices and workload assignments. In the demo below, a notebook holds GPU 2 even though utilization is zero. GPU 3 is available.
-
-![Expanded worker-05 showing two GPUs for speech recognition, one idle GPU reserved by a notebook and one free GPU](docs/images/devices.png)
+## How availability works
 
 - **Free** counts allocatable `nvidia.com/gpu` units remaining after bound, nonterminal pod requests. GPUpeek excludes unready, cordoned, deleting and hard-tainted nodes. CPU, memory, affinity and quotas can still prevent scheduling.
 - **Allocated** includes reservations while containers start or terminate. **Idle** means an allocated device reported 0% utilization in this sample. A short gap between kernels can produce this reading.
@@ -75,6 +95,44 @@ GPUpeek shows the source beside each identity. It never uses the computer's logi
 
 For controller-created pods, propagate a submitter annotation through the workload's pod template or supply an authorized audit export containing the relevant create events. GPUpeek reads the audit file on each refresh. Keep that file private and scoped to the selected cluster.
 
+## Metric reference
+
+### Device telemetry
+
+GPUpeek reads the following subset of [NVIDIA DCGM Exporter metrics](https://github.com/NVIDIA/dcgm-exporter/blob/main/etc/default-counters.csv). The first column omits the common `DCGM_FI_DEV_` prefix. For example, the full name for GPU utilization is `DCGM_FI_DEV_GPU_UTIL_RATIO`. JSON fields below live in `nodes[].devices[]`. SQLite stores the same normalized readings when history is enabled.
+
+| DCGM metric suffix | Stored field and unit | Report field | Calculation |
+| --- | --- | --- | --- |
+| `FB_USED_BYTES` | `used` in bytes | `memory_used_gib` | Used bytes ÷ 2³⁰ |
+| `FB_CAPACITY_BYTES` | `capacity` in bytes | `memory_capacity_gib` | Capacity bytes ÷ 2³⁰ |
+| `FB_FREE_BYTES` | `freeBytes` in bytes | `memory_free_gib` | Free bytes ÷ 2³⁰ |
+| `FB_RESERVED_BYTES` | `reserved` in bytes | `memory_reserved_gib` | Reserved bytes ÷ 2³⁰ |
+| Derived VRAM occupancy | Calculated from `used` and `capacity` | `memory_used_pct` | 100 × used ÷ capacity |
+| `GPU_UTIL_RATIO` | `util` as a fraction from 0 to 1 | `utilization_pct` | 100 × utilization ratio |
+| `GPU_TEMP_CELSIUS` | `temperature` in °C | `temperature_c` | Direct reading |
+| `BOARD_POWER_WATTS` | `watts` in W | `power_w` | Direct reading of board power |
+| `NVLINK_THROUGHPUT_BYTES_PER_SECOND` | `nvlink` in bytes/s | `nvlink_gb_s` | Throughput across all lanes ÷ 10⁹ |
+
+**Reading the numbers.** VRAM occupancy and GPU utilization measure different things. GPU 0 in the [compact view](#compare-per-gpu-dcgm-metrics) holds 119.0 GiB out of 277.5 GiB, or **42.9% of capacity**. Its utilization ratio of 0.12 displays as **12%**. The exporter already supplies an NVLink rate, so 14,200,000,000 bytes/s displays as **14.2 GB/s**. The dashboard rounds for display. Reports use the underlying readings.
+
+**Compatibility.** GPUpeek also accepts the older suffixes `FB_USED`, `FB_FREE`, `FB_RESERVED` and `FB_TOTAL` (MiB × 2²⁰), `GPU_UTIL` (percent ÷ 100), `GPU_TEMP` (°C) and `POWER_USAGE` (W). If capacity is absent, GPUpeek adds used and free bytes, plus reserved bytes when available. It omits invalid capacity and skips missing readings. A dash in the dashboard means unavailable. A measured zero is retained.
+
+### Kubernetes fields and calculated status
+
+| Dashboard field | Stored JSON fields | Source or rule |
+| --- | --- | --- |
+| Device and workload | `devices[].id`, `pod`, `container` | DCGM's node-local GPU index, namespace/pod and container labels. Match within the same node. |
+| Allocation | `devices[].state`, `idle` | Verified devices are `allocated`, `free` or `held` (blocked node). Unverified devices are `unknown`. Only a verified allocated device with an exact zero utilization reading is marked idle. |
+| Mapping confidence | `nodes[].verified`, optional `devices[].conflict` | Device count must equal both node total and allocatable count. Per-pod GPU counts must agree with bound requests. Conflicting claims or identified sharing prevent verification. |
+| Node status | `nodes[].name`, `model`, `ready`, `reason` | Node name, product label, Ready condition and the reason a node is excluded. |
+| Node capacity | `nodes[].total`, `allocated`, `free` | Total is the maximum of GPU capacity, allocatable count and GPU count label. Allocated sums bound pod demand. Eligible nodes have `max(0, allocatable − allocated)` free, otherwise zero. |
+| Pod reservation | `nodes[].jobs[].pod`, `count` | Namespace/pod and requested GPUs. Use the larger of request and limit per container. Compare steady-state demand against peak init demand, including restartable sidecars, then add pod overhead. |
+| Submitted by | `jobs[].user`, `source` | Audit actor or declared metadata and its provenance. Empty values display as Unknown. |
+| Runtime identity | `jobs[].account`, `runtime` | Pod service account and a map of container name to numeric Linux UID from container status. UID 0 is valid and does not identify a human submitter. |
+| Cluster summary | `cluster`, `time`, `waiting`, `nodes[]`, optional `demo` | Context, UTC reading time, GPU demand from unscheduled pods, node list and demo flag. Pending demand is excluded from allocated counts. |
+
+The header sums each node's free and total counts. Free percentage is `100 × sum(free) ÷ sum(total)`, rounded to a whole percent when total is positive. A fully free node has `free = total > 0`. A fully allocated node has `allocated ≥ total > 0`. Free VRAM on a reserved device does not increase scheduler availability.
+
 ## Record usage locally
 
 History is off by default. To save readings while the dashboard is open, specify a SQLite file. The report command reads the file locally and prints JSON.
@@ -85,7 +143,38 @@ gpupeek --history usage.sqlite
 gpupeek --report usage.sqlite
 ```
 
-The report estimates reserved GPU-hours by context, submitter, source and pod. It uses the smaller reservation across consecutive samples of the same assignment on the same node. Gaps over six minutes are skipped. The browser refreshes once per minute by default and pauses polling in a hidden tab. For unattended sampling, schedule `gpupeek --once --history usage.sqlite` externally. These estimates are unsuitable for billing.
+### What gets stored
+
+With `--history`, every successful collection writes one row to `samples`. The primary key is `(cluster, ts)`. Here `cluster` is the context name, `ts` is Unix time in whole seconds, and `payload` contains the JSON snapshot returned by `--once` or `/status`. A second reading for the same context and second replaces that row. The server reuses cached results for eight seconds. Cache hits do not write extra rows.
+
+The snapshot includes the device readings, workload identities and scheduling fields listed [above](#metric-reference). Raw manifests, audit events, kubeconfig credentials and full exporter responses are excluded. The database grows until you rotate or remove it. Derived percentages, report summaries and GPU-hours are computed on demand.
+
+### Reproduce the two-GPU example
+
+Use a fresh demo database to compare the [screenshot](#compare-per-gpu-dcgm-metrics) with the report.
+
+```sh
+python3 -m gpupeek --demo --once --history demo.sqlite
+python3 -m gpupeek --report demo.sqlite
+```
+
+The `serving/inference-blue` entry contains a `dcgm` object. Each metric has `samples`, `mean` and `peak`. One snapshot of two assigned GPUs gives two observations per available metric.
+
+| Metric | GPU 0 | GPU 1 | Mean | Peak |
+| --- | ---: | ---: | ---: | ---: |
+| VRAM used (GiB) | 119.0 | 119.6 | 119.3 | 119.6 |
+| VRAM capacity (GiB) | 277.5 | 277.5 | 277.5 | 277.5 |
+| VRAM occupancy | 42.9% | 43.1% | 43.0% | 43.1% |
+| GPU utilization | 12% | 8% | 10% | 12% |
+| Temperature (°C) | 32 | 36 | 34 | 36 |
+| Board power (W) | 300 | 465 | 382.5 | 465 |
+| NVLink (GB/s) | 14.2 | 19.6 | 16.9 | 19.6 |
+
+**DCGM statistics** group readings by context, submitter, identity source and namespace/pod. Each verified allocated GPU contributes one observation per available metric per snapshot. Mean is the arithmetic average across those observations. Peak is the largest individual reading. For example, the 382.5 W mean describes one GPU on average. The two boards together draw 765 W in that sample. The report rounds results to four decimal places, while this table rounds occupancy to one decimal place. Missing fields are skipped independently. With no verified readings, `dcgm` is empty.
+
+**Estimated GPU-hours** use scheduler reservations, including those without device telemetry. For two readings of the same assignment on the same node, GPUpeek adds `min(previous count, current count) × elapsed seconds ÷ 3600`. A single snapshot gives zero hours. Two GPUs held over a three-minute interval add 0.1 GPU-hours. Intervals longer than six minutes are skipped. These estimates are unsuitable for billing.
+
+The browser refreshes once per minute by default and pauses polling in a hidden tab. For unattended sampling, schedule `gpupeek --once --history usage.sqlite` externally.
 
 ## Privacy and troubleshooting
 
