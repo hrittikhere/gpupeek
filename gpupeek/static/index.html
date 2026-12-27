@@ -10,13 +10,9 @@
   <body>
     <header>
       <div class="wrap flex">
-        <div class="brand">
-          <span class="logo" id="logo"></span>GPUpeek<span
-            class="cluster"
-            id="cluster"
-          ></span>
-        </div>
-        <div class="status" id="sync" role="status"></div>
+        <div class="brand"><span class="logo" id="logo"></span>GPUpeek</div>
+        <div class="cluster" id="cluster"></div>
+        <div class="status" id="sync"></div>
       </div>
     </header>
     <main class="wrap">
@@ -35,6 +31,8 @@
         </div>
       </div>
       <p id="alert" role="alert"></p>
+      <p id="notice"></p>
+      <p class="spoken" id="said" role="status"></p>
       <p id="loading" role="status">Reading cluster inventory…</p>
       <section
         class="panel summary"
@@ -47,11 +45,15 @@
           <h2>GPU workloads <span id="jobTotal"></span></h2>
           <span class="sub" id="capacity"></span>
         </div>
-        <div class="labels workgrid" id="jobHeader">
-          <span>Node</span><span>Submitted by</span><span>Pod / namespace</span
-          ><span>GPU memory used</span>
+        <div id="jobTable" aria-label="GPU workloads">
+          <div class="labels workgrid" id="jobHeader" role="row">
+            <span role="columnheader">Node</span
+            ><span role="columnheader">Submitted by</span
+            ><span role="columnheader">Pod / namespace</span
+            ><span role="columnheader">GPU memory used</span>
+          </div>
+          <div id="jobRows"></div>
         </div>
-        <div id="jobRows"></div>
         <p id="jobNote"></p>
       </section>
       <section class="panel" id="inventory" hidden>

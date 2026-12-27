@@ -60,7 +60,9 @@ class Replies(unittest.TestCase):
         self.addCleanup(server.shutdown)
         gate = (server.server_address, "")
         meta = {"namespace": "ml", "name": "dcgm-exporter-a"}
-        return cluster.metrics(gate, ["worker"], meta, PORT, timeout), paths
+        devices, reason = cluster.metrics(gate, ["worker"], meta, PORT, timeout, [])
+        self.assertEqual(bool(reason), not devices)
+        return devices, paths
 
     def test_redirects_are_not_followed(self):
         for code in (301, 302, 303, 307, 308):
@@ -79,6 +81,49 @@ class Replies(unittest.TestCase):
         ):
             with self.subTest(name), patch.object(cluster, "MAX_REPLY", len(SAMPLE)):
                 self.assertEqual(len(self.read([reply])[0]), count)
+
+    def test_reason_for_a_node_without_readings(self):
+        meta = {"namespace": "ml", "name": "dcgm-exporter-a"}
+        for reply, reason in (
+            ((200, "# no samples"), "no GPU readings"),
+            ((200, SAMPLE.decode().replace("{", '{hostname="other",')), "no GPU readings"),
+            ((403, 'User "kim" cannot get resource "pods/proxy"'), "cannot get pods/proxy in name"),
+            ((403, "<b>Log in</b>"), "failed with HTTP 403."),
+            ((302, ""), "failed with HTTP 302."),
+            ((503, "error trying to reach service: dial tcp"), f"no valid answer from port {PORT}"),
+            (TimeoutError(), "No answer in 15 seconds"),
+            (ConnectionResetError(), "no complete answer"),
+        ):
+            with patch.object(cluster, "fetch", side_effect=[reply]):
+                devices, text = cluster.metrics("gate", ["worker"], meta, PORT, 15, [])
+            self.assertEqual(devices, [])
+            self.assertIn(reason, text)
+            self.assertNotIn("<b>", text)
+
+    def test_exporter_with_tls(self):
+        """Go answers plain HTTP on a TLS port with status 400."""
+        meta = {"namespace": "ml", "name": "dcgm-exporter-a"}
+        answers = [(400, "Client sent an HTTP request to an HTTPS server."), (200, SAMPLE.decode())]
+        with patch.object(cluster, "fetch", side_effect=answers) as fetch:
+            devices, _ = cluster.metrics("gate", ["worker"], meta, PORT, 15, [])
+        self.assertEqual(len(devices), 1)
+        paths = [call.args[1] for call in fetch.call_args_list]
+        self.assertEqual(paths, [PATH, PATH.replace("pods/", "pods/https:")])
+
+    def test_many_silent_exporters_get_less_time(self):
+        meta = {"namespace": "ml", "name": "dcgm-exporter-a"}
+        stalled = []
+        with patch.object(cluster, "fetch", side_effect=TimeoutError) as fetch:
+            for _ in range(20):
+                cluster.metrics("gate", ["worker"], meta, PORT, 15, stalled)
+            limits = [call.args[2] for call in fetch.call_args_list]
+            # Nodes that are not ready get 3 seconds, and say nothing about the others.
+            dead = []
+            for _ in range(20):
+                cluster.metrics("gate", ["worker"], meta, PORT, 3, dead)
+            self.assertEqual(dead, [])
+        self.assertEqual((limits[0], limits[-1]), (15, 4))
+        self.assertGreater(limits.count(15), 10)  # A few dead nodes must not hurt a slow one.
 
     def test_slow_replies_end_at_the_deadline(self):
         for name, reply in (
@@ -163,7 +208,8 @@ class Gateway(unittest.TestCase):
             "user_keys": [],
             **changes,
         }
-        row = cluster.collect(SimpleNamespace(**options))["nodes"][0]
+        *_, reading = cluster.collect(SimpleNamespace(**options))
+        row = reading["nodes"][0]
         self.assertEqual(row["free"], 2)  # With or without telemetry
         self.assert_nothing_left()
         with self.assertRaises(ChildProcessError):  # No process was left without a wait
@@ -242,7 +288,7 @@ class Gateway(unittest.TestCase):
         for number, code, behaviour, args in (
             (signal.SIGKILL, -signal.SIGKILL, "hang", ["--once"]),
             (signal.SIGTERM, -signal.SIGTERM, "hang", ["--once"]),
-            (signal.SIGINT, -signal.SIGINT, "silent", ["--once"]),
+            (signal.SIGINT, 130, "silent", ["--once"]),
             (signal.SIGINT, 0, "hang", ["--no-browser", "--port", str(port)]),
         ):
             run = subprocess.Popen(

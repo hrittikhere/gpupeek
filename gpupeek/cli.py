@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import json
 import os
 import sqlite3
@@ -21,6 +22,13 @@ def port_number(text):
 
 
 def main():
+    try:
+        run()
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+def run():
     parser = argparse.ArgumentParser(
         prog="gpupeek", description="Inspect Kubernetes GPU availability on localhost."
     )
@@ -87,41 +95,46 @@ def main():
     for path in options.audit_log or ():
         if not os.path.isfile(path):
             parser.error(f"Cannot read the audit log {path}.")
-    if options.history and not options.history.parent.is_dir():
+    if options.history and not os.path.isdir(options.history.parent):
         parser.error(f"There is no folder {options.history.parent} for the history.")
     options.user_keys = options.user_keys or DEFAULT_KEYS
     if not options.demo:
         try:
             if not options.context:
                 options.context = cluster.kubectl("config", "current-context").strip()
-            # A login helper can ask the user something here. Later reads run side by side.
-            cluster.read(options.context, "/api/v1/nodes?limit=1", timeout=300)
+            # A login helper can ask the user something here, before reads run side by side. Only a
+            # person at a terminal needs the time for that.
+            person = sys.stdin and sys.stdin.isatty()
+            cluster.read(options.context, "/api/v1/nodes?limit=1", timeout=300 if person else 45)
         except FileNotFoundError:
             sys.exit("GPUpeek needs kubectl, and it is not on your PATH. Try --demo without it.")
         except (OSError, subprocess.SubprocessError) as exc:
             sys.exit(f"GPUpeek cannot read this cluster. {cluster.reason(exc)}")
 
-    def snapshot():
-        result = demo.example() if options.demo else cluster.collect(options)
-        if options.history:
-            try:
-                history.record(options.history, result)
-            except (OSError, sqlite3.Error) as exc:
-                print(f"Reading not saved to {options.history}. {exc}", file=sys.stderr)
-                result["unsaved"] = True
-        return result
+    def readings():
+        """Yield readings that get more complete. Only the last one is worth keeping."""
+        for reading in [demo.example()] if options.demo else cluster.collect(options):
+            if options.history and not reading.get("partial"):
+                try:
+                    history.record(options.history, reading)
+                except (OSError, sqlite3.Error) as exc:
+                    reading["unsaved"] = True
+                    with contextlib.suppress(OSError):  # The log can be on the same full disk.
+                        print(f"Reading not saved to {options.history}. {exc}", file=sys.stderr)
+            yield reading
 
     if options.once:
         try:
-            result = snapshot()
-            print(json.dumps(result, allow_nan=False))
+            for reading in readings():
+                pass
+            print(json.dumps(reading, allow_nan=False))
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             sys.exit(f"GPUpeek cannot read this cluster. {cluster.reason(exc)}")
-        if result.get("unsaved"):
+        if reading.get("unsaved"):
             sys.exit(1)
         return
     try:
-        server = create_server(options.port, snapshot)
+        server = create_server(options.port, readings)
     except OSError:
         parser.error(f"Cannot bind 127.0.0.1:{options.port}. Try another --port.")
     url = f"http://127.0.0.1:{server.server_port}/"

@@ -69,7 +69,7 @@ On Windows use `.venv\Scripts\Activate.ps1` in PowerShell. Each command below al
 
 ### Access requirements
 
-Use an existing kubeconfig with permission to list nodes and pods across namespaces. To read telemetry, the account also needs permission to get the `pods/proxy` subresource in the exporter namespace. Check the relevant permissions with your cluster administrator or run these checks, replacing `gpu-operator` as appropriate.
+Use an existing kubeconfig with permission to list nodes and pods across namespaces. If its server URL has a path, as with vCluster Platform or Rancher, you need `kubectl` 1.34 or newer. Older versions leave the path out of these reads. To read telemetry, the account also needs permission to get the `pods/proxy` subresource in the exporter namespace. Check the relevant permissions with your cluster administrator or run these checks, replacing `gpu-operator` as appropriate.
 
 ```sh
 kubectl auth can-i list nodes
@@ -77,17 +77,43 @@ kubectl auth can-i list pods --all-namespaces
 kubectl auth can-i get pods --subresource=proxy -n gpu-operator
 ```
 
-GPUpeek discovers running pods by names, container names or app labels containing `dcgm-exporter`. It reads `/metrics` from one exporter per node on port 9400 by default. In a shared cluster, set `--exporter-namespace` to the namespace you trust. The dashboard makes no cluster changes and never executes commands in pods.
+The built-in `view` role is not enough. An administrator can grant the missing access with these two roles. Replace `gpu-operator` with the exporter's namespace. The second role allows GET requests to any port of any pod in that namespace.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: gpupeek}
+rules:
+- {apiGroups: [""], resources: [nodes, pods], verbs: [list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: gpupeek-telemetry, namespace: gpu-operator}
+rules:
+- {apiGroups: [""], resources: [pods/proxy], verbs: [get]}
+```
+
+They take effect once they are bound to the user.
+
+```sh
+kubectl create clusterrolebinding gpupeek --clusterrole=gpupeek --user=NAME
+kubectl create rolebinding gpupeek-telemetry -n gpu-operator --role=gpupeek-telemetry --user=NAME
+```
+
+GPUpeek discovers running pods by names, container names or app labels containing `dcgm-exporter`. It reads `/metrics` from one exporter per node on port 9400 by default. If other people can create pods in the cluster, set `--exporter-namespace` to the namespace you trust. The dashboard makes no cluster changes and never executes commands in pods.
 
 Anyone who can create a pod can give it an exporter's name, so GPUpeek does not trust exporter replies. `kubectl get --raw` would follow a redirect from such a pod and send your token to its target. GPUpeek instead reads exporters through a `kubectl proxy` that runs only during a refresh and accepts only exporter metrics paths. It listens on a Unix socket that only your user can open. On Windows it is a loopback port that answers only under a random path, which other local users cannot guess. GPUpeek never follows a redirect and shows no telemetry for that node. The numbers are still whatever a pod reports, so `--exporter-namespace` remains the way to say which exporters you trust.
 
 ## How availability works
 
-- **Free** counts allocatable `nvidia.com/gpu` units remaining after bound, nonterminal pod requests. GPUpeek excludes unready, cordoned and deleting nodes, and nodes with a `NoSchedule` or `NoExecute` taint. CPU, memory, affinity and quotas can still prevent scheduling.
+- **Free** counts allocatable `nvidia.com/gpu` units remaining after bound, nonterminal pod requests. GPUpeek excludes unready, cordoned and deleting nodes, and nodes with a `NoSchedule` or `NoExecute` taint. CPU, memory, affinity and quotas can still prevent scheduling. Only pods that your account can list count. If several clusters use the same nodes, treat free counts as an upper limit.
 - **Taints** keyed `nvidia.com/gpu` don't hide a node. By Kubernetes convention that key keeps a node for pods that request GPUs. Some clusters add the matching toleration for you. On others your pod must declare it, so expand a node to see which tolerations it needs. Use `--tolerate KEY` or `--tolerate KEY=VALUE` for other taints your pods accept, and repeat the flag for more.
 - **Allocated** includes reservations while containers start or terminate. **Idle** means an allocated device reported 0% utilization in this sample. A short gap between kernels can produce this reading.
-- **Unverified** means the device count or pod mappings disagree, or exporter data is missing. GPUpeek keeps scheduler counts visible and withholds uncertain device assignments. Check exporter permissions, node hostname labels and Kubernetes pod mapping.
-- **Memory** is device-wide VRAM from DCGM. Power and NVLink throughput appear when the exporter exposes them. A dash means no reading. GPUpeek targets exclusive whole GPUs. MIG, time slicing, MPS and DRA allocation accounting are outside its scope.
+- **Just started** marks a pod in its first minute. Exporters repeat readings for up to a minute by default, so GPUpeek withholds readings that can still describe the previous pod. With exporters before 4.0, a pod that was replaced under the same name can also show its previous GPU for that time.
+- **In use without a pod** marks a free GPU that is busy in two readings about a minute apart. A process outside Kubernetes, or a pod that requests no GPU, can cause this. The scheduler still counts the GPU as free, and **Copy fully free nodes** leaves the node out.
+- **Unverified** means the device count or pod mappings disagree, or exporter data is missing. GPUpeek keeps scheduler counts visible and withholds uncertain device assignments. Expand the node to see the reason.
+- **Memory** is device-wide VRAM from DCGM. Power and NVLink throughput appear when the exporter exposes them. A dash means no reading.
+- **Shared / MIG** marks nodes that offer MIG slices or time-sliced GPUs. GPUpeek targets exclusive whole GPUs, so it leaves these nodes out of the totals. A node that offers whole GPUs next to MIG slices stays in, with its whole GPUs. GPUpeek recognizes the labels of NVIDIA's GPU Operator and GKE. Without them it compares the count with the GPUs that DCGM lists, so it can also mark a node whose exporter lists half of its GPUs or fewer. MPS and DRA allocation accounting are outside its scope.
 
 ### Who submitted the workload?
 
@@ -139,16 +165,16 @@ GPUpeek reads the following subset of [NVIDIA DCGM Exporter metrics](https://git
 | Dashboard field | Stored JSON fields | Source or rule |
 | --- | --- | --- |
 | Device and workload | `devices[].id`, `pod`, `container` | DCGM's node-local GPU index, namespace/pod and container labels. Match within the same node. The exporter's hostname label must be the node name, its hostname label or address, or the exporter pod's own name. |
-| Allocation | `devices[].state`, `idle` | Verified devices are `allocated`, `free` or `held` (blocked node). Unverified devices are `unknown`. Only a verified allocated device with an exact zero utilization reading is marked idle. |
-| Mapping confidence | `nodes[].verified`, optional `devices[].conflict` | Device count must equal both node total and allocatable count. Per-pod GPU counts must agree with bound requests. Conflicting claims or identified sharing prevent verification. |
-| Node status | `nodes[].name`, `model`, `ready`, `reason`, `taints` | Node name, product label, Ready condition, the reason a node is excluded, and its `NoSchedule` and `NoExecute` taints. |
-| Node capacity | `nodes[].total`, `allocated`, `free` | Total is the maximum of GPU capacity, allocatable count and GPU count label. Allocated sums bound pod demand. Eligible nodes have `max(0, allocatable − allocated)` free, otherwise zero. |
-| Pod reservation | `nodes[].jobs[].pod`, `count` | Namespace/pod and requested GPUs. Use the larger of request and limit per container. Compare steady-state demand against peak init demand, including restartable sidecars, then add pod overhead. |
-| Submitted by | `jobs[].user`, `source` | Audit actor or declared metadata and its provenance. Empty values display as Unknown. |
+| Allocation | `devices[].state`, `idle` | Devices are `allocated` when DCGM and Kubernetes agree on the pod. The others are `free` or `held` on a verified node, and otherwise `unknown`. Held means that the node is blocked, or that Kubernetes cannot allocate every GPU on it. Only an allocated device with an exact zero utilization reading is marked idle. |
+| Mapping confidence | `nodes[].verified`, `telemetry`, optional `devices[].conflict`, `mig` | Device count must equal the node total. Per-pod GPU counts must agree with bound requests. Conflicting claims or identified sharing prevent verification. `telemetry` says why a node with GPUs is not verified. |
+| Node status | `nodes[].name`, `model`, `ready`, `reason`, `shared`, `taints` | Node name, product label or else DCGM's model name, Ready condition, the reason a node is excluded, whether it offers MIG slices or time-sliced GPUs, and its `NoSchedule` and `NoExecute` taints. |
+| Node capacity | `nodes[].total`, `allocated`, `free` | Total is the maximum of GPU capacity, allocatable count, GPU count label and bound pod demand. The label doesn't count on nodes that offer MIG slices, because it includes the GPUs that are split. Allocated sums bound pod demand. Eligible nodes have `max(0, allocatable − allocated)` free, otherwise zero. |
+| Pod reservation | `nodes[].jobs[].pod`, `count`, `started`, optional `recent` | Namespace/pod, requested GPUs and the pod's start time. `recent` marks a pod in its first minute. Use the larger of request and limit per container. Compare steady-state demand against peak init demand, including restartable sidecars, then add pod overhead. |
+| Submitted by | `jobs[].user`, `source` | Audit actor or declared metadata and its provenance. An empty user displays as Unknown, and the source can say why. |
 | Runtime identity | `jobs[].account`, `runtime` | Pod service account and a map of container name to numeric Linux UID from container status. UID 0 is valid and does not identify a human submitter. |
-| Cluster summary | `cluster`, `time`, `waiting`, `nodes[]`, optional `demo` | Context, UTC reading time, GPU demand from unscheduled pods, node list and demo flag. Pending demand is excluded from allocated counts. |
+| Cluster summary | `cluster`, `time`, `waiting`, `nodes[]`, optional `demo`, `unsaved` | Context, UTC reading time, GPU demand from unscheduled pods, node list, demo flag, and whether saving this reading failed. Pending demand is excluded from allocated counts. |
 
-The header sums each node's free and total counts. Free percentage is `100 × sum(free) ÷ sum(total)`, rounded to a whole percent when total is positive. A fully free node has `free = total > 0`. A fully allocated node has `allocated ≥ total > 0`. Free VRAM on a reserved device does not increase scheduler availability.
+The header sums the free and total counts of nodes with whole GPUs. Free percentage is `100 × sum(free) ÷ sum(total)`, rounded to a whole percent when total is positive. A fully free node has `free = total > 0`. A fully allocated node has `allocated ≥ total > 0`. Free VRAM on a reserved device does not increase scheduler availability.
 
 ## Record usage locally
 
@@ -163,6 +189,8 @@ gpupeek --report usage.sqlite
 ### What gets stored
 
 With `--history`, every successful collection writes one row to `samples`. The primary key is `(cluster, ts)`. Here `cluster` is the context name, `ts` is Unix time in whole seconds, and `payload` contains the JSON snapshot returned by `--once` or `/status`. A second reading for the same context and second replaces that row. The server reuses cached results for eight seconds. Cache hits do not write extra rows. Allow about 2.6 kB per 8-GPU node and reading. Twenty such nodes read every minute add about 75 MB a day.
+
+The page shows free counts before all exporters have answered. It asks for `/status?seen=0` and then for newer readings until one has no `partial` number. In a partial reading, `pending` marks nodes whose exporter has not answered yet. Plain `/status` waits for the complete reading, and only that is stored.
 
 The snapshot includes the device readings, workload identities and scheduling fields listed [above](#metric-reference). Raw manifests, audit events, kubeconfig credentials and full exporter responses are excluded. The database grows until you rotate or remove it. Derived percentages, report summaries and GPU-hours are computed on demand.
 
@@ -207,6 +235,7 @@ If a refresh fails, the page marks its last reading as stale, and the terminal s
 
 ```sh
 python3 -m unittest discover -s tests -v
+node --test tests/page.test.mjs
 python3 -m gpupeek --demo --once
 ```
 

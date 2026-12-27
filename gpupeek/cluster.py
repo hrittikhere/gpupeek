@@ -67,18 +67,14 @@ def read(context, path, timeout=45):
     return kubectl("--context", context, "get", *options, "--raw", path, timeout=timeout + 5)
 
 
-def items(context, resource):
-    base = "/api/v1/" + resource
+def items(context, resource, **query):
+    query["limit"] = 2000  # Every page starts another kubectl.
     result = []
-    token = ""
     while True:
-        params = {"limit": 500}
-        if token:
-            params["continue"] = token
-        page = json.loads(read(context, base + "?" + urlencode(params)))
+        page = json.loads(read(context, f"/api/v1/{resource}?{urlencode(query)}"))
         result.extend(page["items"])
-        token = page.get("metadata", {}).get("continue")
-        if not token:
+        query["continue"] = page.get("metadata", {}).get("continue")
+        if not query["continue"]:
             return result
 
 
@@ -149,7 +145,7 @@ def running(command, folder, owner):
     with guard:
         deadline = time.monotonic() + WAIT
         while guard.poll() is None and time.monotonic() < deadline:
-            owner.submit(int)  # Raises RuntimeError once GPUpeek is quitting
+            stop_if_quitting(owner)
             if re.search(READY, log.read_text("utf-8", "replace")):
                 break
             time.sleep(0.02)
@@ -180,50 +176,79 @@ class Connection(http.client.HTTPConnection):
 
 
 def fetch(gate, path, timeout):
-    """Return a complete reply with status 200. Pods are not trusted, so give up on any other."""
+    """Return the status and text of a complete reply. Pods are not trusted, so there are limits."""
     address, key = gate
     with contextlib.closing(Connection(address, timeout)) as client:
         # kubectl before 1.21 sends our Host to the server, where it can lead to another backend.
         # It fills in an empty one. A browser never sends that, so the gateway accepts no other.
         client.request("GET", key + path, headers={"Host": ""})
         reply = client.getresponse()
-        if reply.status != 200:
-            raise ValueError(f"HTTP {reply.status}")
         body = reply.read(MAX_REPLY + 1)
         if len(body) > MAX_REPLY or reply.length:
             raise ValueError("Reply is too long or was cut off")
-        return body.decode()
+        return reply.status, body.decode()
 
 
-def metrics(gate, hosts, meta, port, timeout):
-    path = f"/api/v1/namespaces/{meta['namespace']}/pods/{meta['name']}:{port}/proxy/metrics"
-    try:
+def metrics(gate, hosts, meta, port, timeout, stalled):
+    """Return the devices of one node, or a reason why there are none."""
+    if len(stalled) > 12:
+        timeout = min(timeout, 4)  # So many failures have one cause. Do not wait 15 s for each.
+    pod = f"{meta['name']}:{port}"
+    # Some exporters use TLS, as in the CloudWatch add-on for EKS. They answer plain HTTP with 400.
+    for target in (pod, "https:" + pod):
+        path = f"/api/v1/namespaces/{meta['namespace']}/pods/{target}/proxy/metrics"
+        try:
+            status, text = fetch(gate, path, timeout)
+        except TimeoutError:
+            if timeout == WAIT:
+                stalled.append(pod)
+            return [], f"No answer in {timeout} seconds. Can the control plane reach port {port}?"
+        except (OSError, http.client.HTTPException, ValueError):
+            return [], "The exporter sent no complete answer."
+        if status != 400:
+            break
+    if status == 200:
         # Without NODE_NAME the exporter labels samples with its own hostname, the pod name.
-        return dcgm.parse(fetch(gate, path, timeout), *hosts, meta["name"])
-    except (OSError, http.client.HTTPException, ValueError):
-        return []
+        devices = dcgm.parse(text, *hosts, meta["name"])
+        return devices, "" if devices else "The exporter has no GPU readings for this node."
+    # The API server explains itself in these two cases. Never repeat what a pod says. Any other
+    # status can come from the pod, the API server or kubectl proxy.
+    if "pods/proxy" in text:
+        return [], f"This account cannot get pods/proxy in namespace {meta['namespace']}."
+    if "error trying to reach service" in text:
+        return [], f"The control plane got no valid answer from port {port} of the exporter."
+    return [], f"Reading the exporter failed with HTTP {status}."
 
 
-def telemetry(owner, context, port, exports):
-    """Read all exporters. Run this in a thread of the pool `owner`.
+def stop_if_quitting(owner):
+    """End this thread without a message once GPUpeek shuts its thread pools down."""
+    try:
+        owner.submit(int)
+    except RuntimeError:
+        sys.exit()
+
+
+def telemetry(owner, context, port, exports, found):
+    """Read all exporters into `found`. Run this in a thread of the pool `owner`.
 
     Ctrl-C interrupts only the main thread, and Python waits for pool threads before it exits, so
     the gateway is always closed. It closes before the inner pool, which ends reads in progress.
     """
     try:
-        with cf.ThreadPoolExecutor(max_workers=12) as pool, gateway(context, port, owner) as gate:
-            reads = {
-                host: pool.submit(metrics, gate, names, meta, port, wait)
-                for host, (names, meta, wait) in exports.items()
-            }
-            while cf.wait(reads.values(), 0.2).not_done:
-                owner.submit(int)  # Raises RuntimeError once GPUpeek is quitting
-            return {host: read.result() for host, read in reads.items()}
-    except RuntimeError:
-        return {}
+        with cf.ThreadPoolExecutor(max_workers=32) as pool, gateway(context, port, owner) as gate:
+            stalled = []
+
+            def answer(host):
+                found[host] = metrics(gate, *exports[host], stalled)
+
+            reads = [pool.submit(answer, host) for host in exports]
+            while cf.wait(reads, 0.2).not_done:
+                stop_if_quitting(owner)
     except OSError as exc:
         print(f"No telemetry from any exporter: {exc}", file=sys.stderr)
-        return {}
+        found.update(
+            dict.fromkeys(exports, ([], "kubectl proxy did not start. The terminal shows why."))
+        )
 
 
 def units(quantity):
@@ -268,7 +293,6 @@ def tolerated(t, tolerate):
 
 def blocked(n, tolerate=()):
     m, s, status = n["metadata"], n["spec"], n["status"]
-    labels = m.get("labels", {})
     if not any(
         c["type"] == "Ready" and c["status"] == "True" for c in status.get("conditions", [])
     ):
@@ -277,52 +301,98 @@ def blocked(n, tolerate=()):
         return "Cordoned"
     if not all(tolerated(t, tolerate) for t in hard_taints(n)):
         return "Tainted"
-    if (
-        labels.get(GPU + ".sharing-strategy", "none") not in ("", "none")
-        or labels.get(GPU + ".replicas", "1") != "1"
-        or labels.get("nvidia.com/mig.config", "").startswith("all-")
-        and labels.get("nvidia.com/mig.config") != "all-disabled"
-    ):
-        return "Shared / MIG"
     return ""
 
 
-def inventory(n, assigned, devices, tolerate=()):
+def offers(resources, *prefixes):
+    return any(units(count) for key, count in resources.items() if key.startswith(prefixes))
+
+
+def split(n, cap, devices):
+    """Whether this node offers MIG slices or time-sliced GPUs, so that a unit is not a whole GPU."""
+    labels = n["metadata"].get("labels", {})
+    mig = labels.get("nvidia.com/mig.config", "")
+    if (
+        labels.get(GPU + ".sharing-strategy", "none") not in ("", "none")
+        or labels.get(GPU + ".replicas", "1") != "1"
+        or (mig.startswith("all-") and mig != "all-disabled")
+        or "-MIG-" in labels.get(GPU + ".product", "")
+        or "cloud.google.com/gke-gpu-partition-size" in labels
+        or "cloud.google.com/gke-gpu-sharing-strategy" in labels
+    ):
+        return True
+    offered, installed = (n["status"].get(k, {}) for k in ("allocatable", "capacity"))
+    named = offers(offered, GPU + ".shared", "nvidia.com/mig-")
+    if not cap:
+        return named
+    # Without such a label, DCGM can still tell.
+    whole = sum(not d.get("mig") for d in devices)
+    if whole < len(devices) and not named:
+        return cap > whole
+    # Twice as many units as GPUs means time slicing. DCGM can also miss a GPU, but hardly half of
+    # them. The capacity includes the units of a failed GPU, and the label includes split GPUs.
+    known = max(whole, 0 if named else units(labels.get(GPU + ".count", 0)))
+    return bool(devices) and known < cap and max(cap, units(installed.get(GPU, 0))) >= 2 * whole
+
+
+def inventory(n, assigned, devices, tolerate=(), note=""):
     m, status = n["metadata"], n["status"]
     labels = m.get("labels", {})
+    installed = status.get("capacity", {})
     cap = units(status.get("allocatable", {}).get(GPU, 0))
-    size = max(
-        cap, units(status.get("capacity", {}).get(GPU, 0)), units(labels.get(GPU + ".count", 0))
-    )
+    wanted = {j["pod"]: j["count"] for j in assigned}
+    busy = sum(wanted.values())
+    # With the mixed MIG strategy, the label also counts the GPUs that are split.
+    mixed = offers(installed, "nvidia.com/mig-")
+    counted = 0 if mixed else units(labels.get(GPU + ".count", 0))
+    size = max(cap, units(installed.get(GPU, 0)), counted, busy)
+    shared = split(n, cap, devices)
+    # The kubelet reports 0 a few minutes after it has lost the device plugin.
+    present = GPU in installed or labels.get(GPU + ".present") == "true"
+    gpus = size or shared or devices or present
     reason = blocked(n, tolerate)
-    if not reason and not size:
-        reason = "No GPUs"
-    busy = sum(j["count"] for j in assigned)
+    if not reason and shared:
+        reason = "Shared / MIG"
+    elif not reason and not cap:
+        reason = "No allocatable GPUs" if gpus else "No GPUs"
     free = 0 if reason else max(0, cap - busy)
-    # A reservation is a count. Only show indices when the exporter agrees on every pod.
+    models = [d.pop("model", "") for d in devices] or [""]
+    model = labels.get(GPU + ".product") or models[0] or ("NVIDIA GPU" if gpus else "CPU only")
+    # A reservation is a count. Only show indices when the exporter agrees on the pod.
     mapped = Counter(d["pod"] for d in devices if d["pod"])
-    verified = bool(
-        size
-        and len(devices) == size == cap
-        and busy <= cap
-        and reason != "Shared / MIG"
-        and not any(d.get("conflict") for d in devices)
-        and mapped == {j["pod"]: j["count"] for j in assigned}
-    )
+    if shared:
+        note = "GPUpeek does not assign MIG slices or time-sliced GPUs to pods."
+    elif any(d.get("conflict") for d in devices):
+        note = "DCGM names several pods or slices for one GPU."
+    elif devices and len(devices) != size:
+        note = f"DCGM and Kubernetes count different numbers of GPUs: {len(devices)} and {size}."
+    known = bool(size and devices and not note)
+    verified = known and mapped == wanted
+    recent = {j["pod"] for j in assigned if j.get("recent")}
+    if known and not mapped and wanted.keys() - recent:
+        note = "The exporter names no pods here. Check that its Kubernetes pod mapping is on."
+    elif known and not verified:
+        note = "DCGM and Kubernetes name different pods. This is normal while a pod starts or ends."
     for d in devices:
-        if not verified:
-            d["state"] = "unknown"
-            d["pod"] = ""
+        # While pods change, an old reading can name an earlier pod with the same name.
+        sure = verified or d["pod"] not in recent
+        if known and sure and d["pod"] and mapped[d["pod"]] == wanted.get(d["pod"]):
+            d["state"] = "allocated"
+        elif verified:
+            # When a GPU is not allocatable, nothing here says which one it is.
+            d["state"] = "free" if not reason and free == size - busy else "held"
         else:
-            d["state"] = "allocated" if d["pod"] else ("held" if reason else "free")
+            d.update(state="unknown", pod="")
+        if d["pod"] in recent:
+            for field in dcgm.READINGS:
+                d.pop(field, None)
         d["idle"] = d["state"] == "allocated" and d.get("util") == 0
     return dict(
         name=m["name"],
-        model=labels.get(GPU + ".product", "NVIDIA GPU" if size else "CPU only").replace(
-            "NVIDIA-", "NVIDIA "
-        ),
+        model=model.replace("NVIDIA-", "NVIDIA "),
         ready=reason != "Not ready",
         reason=reason,
+        shared=shared,
         taints=[taint_text(t) for t in hard_taints(n)],
         total=size,
         allocated=busy,
@@ -330,55 +400,92 @@ def inventory(n, assigned, devices, tolerate=()):
         jobs=assigned,
         devices=devices,
         verified=verified,
+        telemetry=note if size or shared else "",
     )
 
 
+def just_started(pod, now):
+    """Exporters repeat readings for up to a minute, so these can still be about another pod."""
+    start = pod.get("status", {}).get("startTime")
+    if not start:
+        return True
+    started = dt.datetime.fromisoformat(start.removesuffix("Z") + "+00:00")
+    return now - started < dt.timedelta(minutes=1)
+
+
 def collect(options):
-    context = options.context
+    """Yield the scheduler counts as soon as they are known, and then what the exporters add.
+
+    Readings before the last one have a number in `partial`, and `pending` on unfinished nodes.
+    """
+    context, namespace = options.context, options.exporter_namespace
     with cf.ThreadPoolExecutor(max_workers=2) as pool:
-        a, b = [pool.submit(items, context, name) for name in ("nodes", "pods")]
+        # Finished pods hold nothing, and a cluster can keep thousands of them.
+        live = {"fieldSelector": "status.phase!=Succeeded,status.phase!=Failed"}
+        a, b = pool.submit(items, context, "nodes"), pool.submit(items, context, "pods", **live)
         nodes, pods = a.result(), b.result()
         hosts = {n["metadata"]["name"]: host_names(n) for n in nodes}
         down = {n["metadata"]["name"] for n in nodes if blocked(n) == "Not ready"}
-        stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        now = dt.datetime.now(dt.timezone.utc)
         exports, jobs = {}, {}
         audit, missing = audit_index(options.audit_log)
         waiting = 0
         for p in pods:
             m, s = p["metadata"], p["spec"]
-            if p.get("status", {}).get("phase") in ("Succeeded", "Failed"):
-                continue
             host = s.get("nodeName")
             if (
                 host in hosts
                 and not options.no_metrics
                 and host not in exports
-                and exporter(p, options.exporter_namespace)
+                and exporter(p, namespace)
             ):
                 # A dead node keeps its exporter pod in phase Running, so do not wait long for it.
-                exports[host] = (hosts[host], m, 3 if host in down else WAIT)
+                limit = 3 if host in down else WAIT
+                exports[host] = (hosts[host], m, options.exporter_port, limit)
             count = demand(s)
             if count and host:
-                jobs.setdefault(host, []).append(
-                    dict(
-                        pod=m["namespace"] + "/" + m["name"],
-                        count=count,
-                        **attribution(p, audit, options.user_keys, missing),
-                    )
-                )
+                job = dict(pod=m["namespace"] + "/" + m["name"], count=count)
+                job.update(attribution(p, audit, options.user_keys, missing))
+                job["started"] = p.get("status", {}).get("startTime")
+                if just_started(p, now):
+                    job["recent"] = True
+                jobs.setdefault(host, []).append(job)
             elif count:
                 waiting += count
+        absent = "No running DCGM exporter pod was found here."
+        if options.no_metrics:
+            absent = "Device telemetry is off."
+        elif namespace:
+            absent = f"No running DCGM exporter pod was found in namespace {namespace}."
+
         found = {}
+
+        def reading(**more):
+            rows = []
+            for n in nodes:
+                host = n["metadata"]["name"]
+                pending = host in exports and host not in found
+                devices, note = found.get(host, ([], "" if pending else absent))
+                devices = [dict(d) for d in devices]
+                row = inventory(n, jobs.get(host, []), devices, options.tolerate, note)
+                rows.append({**row, "pending": True} if pending else row)
+            return dict(
+                time=now.isoformat(timespec="seconds"),
+                cluster=context,
+                waiting=waiting,
+                nodes=sorted(rows, key=lambda r: (-r["free"], not r["total"], r["name"])),
+                **more,
+            )
+
         if exports:
-            found = pool.submit(telemetry, pool, context, options.exporter_port, exports).result()
-        rows = []
-        for n in nodes:
-            host = n["metadata"]["name"]
-            devices = found.get(host, [])
-            rows.append(inventory(n, jobs.get(host, []), devices, options.tolerate))
-    return dict(
-        time=stamp,
-        cluster=context,
-        waiting=waiting,
-        nodes=sorted(rows, key=lambda r: (-r["free"], r["name"])),
-    )
+            reads = pool.submit(telemetry, pool, context, options.exporter_port, exports, found)
+            yield reading(partial=1)
+            shown, number = 0, 1
+            while cf.wait([reads], 2).not_done:
+                if len(found) > shown:
+                    shown, number = len(found), number + 1
+                    yield reading(partial=number)
+            reads.result()
+            for host in exports:  # Only a mistake in GPUpeek leaves one out.
+                found.setdefault(host, ([], "GPUpeek could not read the exporter's answer."))
+        yield reading()

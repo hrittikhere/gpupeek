@@ -11,7 +11,7 @@ import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from gpupeek import cli, cluster, history
 
@@ -64,6 +64,17 @@ class CommandLine(unittest.TestCase):
             code, _, _ = self.run_cli("--once")
         self.assertIn("not on your PATH", code)
 
+    def test_time_for_a_login(self):
+        """A scheduled run must not wait minutes for a person."""
+        for terminal, seconds in ((True, 300), (False, 45)):
+            with (
+                patch.object(sys, "stdin", Mock(isatty=lambda: terminal)),
+                patch.object(cluster, "read", side_effect=KeyboardInterrupt) as read,
+            ):
+                code, out, err = self.run_cli("--context", "lab")
+            self.assertEqual((code, out, err), (130, "", ""))
+            self.assertEqual(read.call_args.kwargs, {"timeout": seconds})
+
     def test_failed_history_write_keeps_the_reading(self):
         args = "--demo", "--history", self.folder / "db"
         full = patch.object(history, "record", side_effect=sqlite3.OperationalError("disk is full"))
@@ -74,9 +85,11 @@ class CommandLine(unittest.TestCase):
         with patch.object(cli, "create_server", return_value=MagicMock(server_port=1)) as server:
             self.run_cli(*args, "--no-browser")
         fetch = server.call_args.args[1]
-        self.assertNotIn("unsaved", fetch())
+        (reading,) = fetch()
+        self.assertNotIn("unsaved", reading)
         with full, contextlib.redirect_stderr(io.StringIO()):
-            self.assertTrue(fetch()["unsaved"])
+            (reading,) = fetch()
+            self.assertTrue(reading["unsaved"])
 
     def test_missing_folder_or_file_is_named(self):
         for option in ("--history", "--audit-log"):
@@ -96,10 +109,20 @@ class CommandLine(unittest.TestCase):
             opened.set()
             quit_browser.wait(20)
 
-        with patch.object(cli.webbrowser, "open", side_effect=browse):
-            threading.Thread(
-                target=self.run_cli, args=("--demo", "--port", port), daemon=True
-            ).start()
+        servers, create = [], cli.create_server
+
+        def keep(*args):
+            servers.append(create(*args))
+            return servers[0]
+
+        with (
+            patch.object(cli.webbrowser, "open", side_effect=browse),
+            patch.object(cli, "create_server", side_effect=keep),
+        ):
+            run = threading.Thread(target=self.run_cli, args=("--demo", "--port", port))
+            run.start()
+            self.addCleanup(run.join)  # It gives back sys.stdout and sys.stderr.
+            self.addCleanup(lambda: servers[0].shutdown())
             self.assertTrue(opened.wait(10))
             client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             self.addCleanup(client.close)
