@@ -1,11 +1,14 @@
 """A loopback-only dashboard with an explicit asset allowlist."""
 
 import json
+import os
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from .cluster import reason
 
 PUBLIC = {
     "/": ("index.html", "text/html"),
@@ -27,13 +30,14 @@ class Cache:
                 try:
                     self.result = (200, json.dumps(self.fetch(), allow_nan=False).encode())
                 except Exception as exc:
-                    print(
-                        f"Refresh failed ({type(exc).__name__}). Check kubectl access and optional files.",
-                        file=sys.stderr,
-                    )
+                    print(f"Refresh failed. {reason(exc)}", file=sys.stderr)
                     self.result = (503, b'{"error":"Cluster unavailable"}')
                 self.last = time.monotonic()
             return self.result
+
+
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = os.name != "nt"  # On Windows this would share a port that is in use.
 
 
 def create_server(port, fetch):
@@ -41,8 +45,8 @@ def create_server(port, fetch):
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            port = self.server.server_port
-            if self.headers.get("Host") not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+            # The port can differ behind an SSH tunnel. The name keeps other websites out.
+            if self.headers.get("Host", "").partition(":")[0] not in ("127.0.0.1", "localhost"):
                 self.send_error(403)
                 return
             if self.headers.get("Sec-Fetch-Site") == "cross-site" and self.path != "/":
@@ -76,4 +80,4 @@ def create_server(port, fetch):
         def log_message(self, *args):
             pass
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return Server(("127.0.0.1", port), Handler)

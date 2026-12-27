@@ -162,7 +162,7 @@ gpupeek --report usage.sqlite
 
 ### What gets stored
 
-With `--history`, every successful collection writes one row to `samples`. The primary key is `(cluster, ts)`. Here `cluster` is the context name, `ts` is Unix time in whole seconds, and `payload` contains the JSON snapshot returned by `--once` or `/status`. A second reading for the same context and second replaces that row. The server reuses cached results for eight seconds. Cache hits do not write extra rows.
+With `--history`, every successful collection writes one row to `samples`. The primary key is `(cluster, ts)`. Here `cluster` is the context name, `ts` is Unix time in whole seconds, and `payload` contains the JSON snapshot returned by `--once` or `/status`. A second reading for the same context and second replaces that row. The server reuses cached results for eight seconds. Cache hits do not write extra rows. Allow about 2.6 kB per 8-GPU node and reading. Twenty such nodes read every minute add about 75 MB a day.
 
 The snapshot includes the device readings, workload identities and scheduling fields listed [above](#metric-reference). Raw manifests, audit events, kubeconfig credentials and full exporter responses are excluded. The database grows until you rotate or remove it. Derived percentages, report summaries and GPU-hours are computed on demand.
 
@@ -187,17 +187,21 @@ The `serving/inference-blue` entry contains a `dcgm` object. Each metric has `sa
 | Board power (W) | 300 | 465 | 382.5 | 465 |
 | NVLink (GB/s) | 14.2 | 19.6 | 16.9 | 19.6 |
 
-**DCGM statistics** group readings by context, submitter, identity source and namespace/pod. Each verified allocated GPU contributes one observation per available metric per snapshot. Mean is the arithmetic average across those observations. Peak is the largest individual reading. For example, the 382.5 W mean describes one GPU on average. The two boards together draw 765 W in that sample. The report rounds results to four decimal places, while this table rounds occupancy to one decimal place. Missing fields are skipped independently. With no verified readings, `dcgm` is empty.
+**DCGM statistics** group readings by context, submitter, identity source and namespace/pod. Each `allocated` device contributes one observation per available metric per snapshot. Mean is the arithmetic average across those observations. Peak is the largest individual reading. For example, the 382.5 W mean describes one GPU on average. The two boards together draw 765 W in that sample. The report rounds results to four decimal places, while this table rounds occupancy to one decimal place. Missing fields are skipped independently. With no such readings, `dcgm` is empty.
 
-**Estimated GPU-hours** use scheduler reservations, including those without device telemetry. For two readings of the same assignment on the same node, GPUpeek adds `min(previous count, current count) × elapsed seconds ÷ 3600`. A single snapshot gives zero hours. Two GPUs held over a three-minute interval add 0.1 GPU-hours. Intervals longer than six minutes are skipped. These estimates are unsuitable for billing.
+**Estimated GPU-hours** use scheduler reservations, including those without device telemetry. For two readings of the same assignment on the same node, GPUpeek adds `min(previous count, current count) × elapsed seconds ÷ 3600`. A single snapshot gives zero hours. Two GPUs held over a three-minute interval add 0.1 GPU-hours. Intervals longer than six minutes count as `skipped_gpu_hours` instead. Each pod loses about one interval on average, so sample every minute if your jobs are short. Nodes that offer MIG slices or time-sliced GPUs are left out. These estimates are unsuitable for billing.
 
-The browser refreshes once per minute by default and pauses polling in a hidden tab. For unattended sampling, schedule `gpupeek --once --history usage.sqlite` externally.
+The browser refreshes once per minute by default and pauses polling in a hidden tab. For unattended sampling, schedule this command every one or two minutes. The scheduler's `PATH` must include `kubectl` and any login plugin.
+
+```sh
+gpupeek --context research --once --history usage.sqlite > /dev/null
+```
 
 ## Privacy and troubleshooting
 
-The web server listens on IPv4 loopback only. Anyone with access to that local port can read the dashboard. Treat cluster names, snapshots, audit files and history databases as private. Keep them out of source control. The screenshots in this README come from `--demo`.
+The web server listens on IPv4 loopback only. Anyone with access to that local port can read the dashboard. To open it from another machine, start GPUpeek with `--no-browser` and forward the port, for example with `ssh -L 8794:127.0.0.1:8794 server`. Treat cluster names, snapshots, audit files and history databases as private. Keep them out of source control. The screenshots in this README come from `--demo`.
 
-If a refresh fails, the page marks its last reading as stale. Check your connection, context, optional files and permissions. If only device metrics are missing, try `--no-metrics` to check the Kubernetes path independently. When `kubectl proxy` cannot start, GPUpeek prints the reason. If your `kubectl` has a temporary folder of its own, set `TMPDIR` to a folder that both can use.
+If a refresh fails, the page marks its last reading as stale, and the terminal shows the message from `kubectl`. If only device metrics are missing, expand a node to see why. When `kubectl proxy` cannot start, GPUpeek prints the reason. If your `kubectl` has a temporary folder of its own, set `TMPDIR` to a folder that both can use.
 
 ## Development
 

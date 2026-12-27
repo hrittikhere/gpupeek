@@ -48,8 +48,8 @@ class Proxy(BaseHTTPRequestHandler):
 
 
 if "proxy" not in args:
-    lists = {"/api/v1/nodes?limit=500": NODE, "/api/v1/pods?limit=500": EXPORTER}
-    print(json.dumps({"items": [lists[args[-1]]]}))
+    lists = {"/api/v1/nodes": NODE, "/api/v1/pods": EXPORTER}
+    print(json.dumps({"items": [lists[args[-1].partition("?")[0]]]}))
     sys.exit()
 
 signal.alarm(120)  # A failing test must not leave this process behind

@@ -48,16 +48,23 @@ SCALE.update({unit: 1000**i for i, unit in enumerate("kMGTPE", 1)})
 SCALE.update({unit + "i": 1024**i for i, unit in enumerate("KMGTPE", 1)})
 
 
-def kubectl(*args, timeout=45):
+def kubectl(*args, timeout=50):
+    # Its errors and login prompts go straight to the terminal.
     return subprocess.run(
-        ["kubectl", *args], check=True, capture_output=True, timeout=timeout + 5, encoding="utf-8"
+        ["kubectl", *args], check=True, stdout=subprocess.PIPE, timeout=timeout, encoding="utf-8"
     ).stdout
 
 
+def reason(exc):
+    if isinstance(exc, subprocess.CalledProcessError):
+        return "See the message from kubectl above."
+    return f"{type(exc).__name__}: {exc}"
+
+
 def read(context, path, timeout=45):
-    return kubectl(
-        "--context", context, f"--request-timeout={timeout}s", "get", "--raw", path, timeout=timeout
-    )
+    # Users can save defaults for these options (kubectl kuberc), and --raw rejects them.
+    options = ("--output=", "--selector=", f"--request-timeout={timeout}s")
+    return kubectl("--context", context, "get", *options, "--raw", path, timeout=timeout + 5)
 
 
 def items(context, resource):

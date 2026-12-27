@@ -3,6 +3,8 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
+import threading
 import webbrowser
 from pathlib import Path
 
@@ -20,7 +22,7 @@ def port_number(text):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Inspect Kubernetes GPU availability on localhost."
+        prog="gpupeek", description="Inspect Kubernetes GPU availability on localhost."
     )
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--demo", action="store_true", help="Use fictional data without kubectl")
@@ -80,35 +82,43 @@ def main():
         try:
             print(json.dumps(history.report(options.report), indent=2))
         except (OSError, ValueError, sqlite3.Error) as exc:
-            parser.error(f"Cannot read history ({type(exc).__name__})")
+            parser.error(f"Cannot read the history. {exc}")
         return
     for path in options.audit_log or ():
         if not os.path.isfile(path):
             parser.error(f"Cannot read the audit log {path}.")
+    if options.history and not options.history.parent.is_dir():
+        parser.error(f"There is no folder {options.history.parent} for the history.")
     options.user_keys = options.user_keys or DEFAULT_KEYS
-    if not options.demo and not options.context:
+    if not options.demo:
         try:
-            options.context = cluster.kubectl("config", "current-context").strip()
-        except (OSError, subprocess.SubprocessError):
-            parser.error(
-                "Cannot get the current context. Check kubectl and kubeconfig, or use --demo."
-            )
-        if not options.context:
-            parser.error("Set --context or try --demo.")
+            if not options.context:
+                options.context = cluster.kubectl("config", "current-context").strip()
+            # A login helper can ask the user something here. Later reads run side by side.
+            cluster.read(options.context, "/api/v1/nodes?limit=1", timeout=300)
+        except FileNotFoundError:
+            sys.exit("GPUpeek needs kubectl, and it is not on your PATH. Try --demo without it.")
+        except (OSError, subprocess.SubprocessError) as exc:
+            sys.exit(f"GPUpeek cannot read this cluster. {cluster.reason(exc)}")
 
     def snapshot():
         result = demo.example() if options.demo else cluster.collect(options)
         if options.history:
-            history.record(options.history, result)
+            try:
+                history.record(options.history, result)
+            except (OSError, sqlite3.Error) as exc:
+                print(f"Reading not saved to {options.history}. {exc}", file=sys.stderr)
+                result["unsaved"] = True
         return result
 
     if options.once:
         try:
-            print(json.dumps(snapshot(), allow_nan=False))
-        except (OSError, subprocess.SubprocessError, ValueError, sqlite3.Error) as exc:
-            parser.error(
-                f"Cannot collect a snapshot ({type(exc).__name__}). Check kubectl access and optional files."
-            )
+            result = snapshot()
+            print(json.dumps(result, allow_nan=False))
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            sys.exit(f"GPUpeek cannot read this cluster. {cluster.reason(exc)}")
+        if result.get("unsaved"):
+            sys.exit(1)
         return
     try:
         server = create_server(options.port, snapshot)
@@ -118,7 +128,8 @@ def main():
     print(f"GPUpeek at {url}   Press Ctrl-C to stop.", flush=True)
     with server:
         if not options.no_browser:
-            webbrowser.open(url)
+            # A text browser keeps this call waiting, and needs the server meanwhile.
+            threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
