@@ -1,6 +1,6 @@
 # Contributing to GPUpeek
 
-Run `python -m unittest discover -s tests -v` from the checkout. The tests use synthetic workloads, a temporary loopback server and a stand-in for `kubectl`. They require neither Kubernetes access nor a GPU.
+Run `python -m unittest discover -s tests -v` from the checkout, and `node --test tests/page.test.mjs` for the page. Set `PYTHON=python` for the second one if there is no `python3`. The tests use synthetic workloads and temporary loopback servers. They require neither Kubernetes access nor a GPU. One of them runs the real `kubectl` if it is installed.
 
 - Keep cluster access read-only. Add a test for unavailable metrics, ambiguous ownership or incomplete schedules when changing the collector.
 - Use invented pod names, users and device data in fixtures. Exclude kubeconfigs, real audit events, resource dumps and screenshots from live clusters.

@@ -16,7 +16,7 @@ dependencies = []
 gpupeek = "gpupeek.cli:main"
 
 [tool.setuptools]
-packages = ["gpupeek"]
+packages = ["gpupeek", "gpupeek.static"]
 
 [tool.setuptools.package-data]
 gpupeek = ["static/*.html", "static/*.js", "static/*.css"]
