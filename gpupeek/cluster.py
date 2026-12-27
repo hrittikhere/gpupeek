@@ -49,7 +49,7 @@ SCALE.update({unit + "i": 1024**i for i, unit in enumerate("KMGTPE", 1)})
 
 
 def kubectl(*args, timeout=50):
-    # Its errors and login prompts go straight to the terminal.
+    # Its errors and the questions of login helpers go straight to the terminal.
     return subprocess.run(
         ["kubectl", *args], check=True, stdout=subprocess.PIPE, timeout=timeout, encoding="utf-8"
     ).stdout
@@ -400,7 +400,7 @@ def inventory(n, assigned, devices, tolerate=(), note=""):
         jobs=assigned,
         devices=devices,
         verified=verified,
-        telemetry=note if size or shared else "",
+        telemetry=note if gpus else "",
     )
 
 

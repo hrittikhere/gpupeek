@@ -102,7 +102,7 @@ function status() {
     notes = [];
   if (error)
     alerts.push(
-      "Refresh failed. Showing the last successful reading. The terminal GPUpeek runs in shows why.",
+      "Refresh failed. Showing the last data that GPUpeek could read. The terminal GPUpeek runs in shows why.",
     );
   else if (stale)
     alerts.push(
@@ -544,7 +544,7 @@ function keepDevices(next) {
     if (!n.pending || !old) return n;
     const { devices, verified, telemetry, model, reason } = old;
     // Without labels only DCGM shows slices, and their number is no number of free GPUs.
-    if (old.shared && !n.shared)
+    if (old.shared && !n.shared && old.total === n.total)
       return {
         ...n,
         devices: recent ? devices : [],
@@ -554,26 +554,16 @@ function keepDevices(next) {
         free: 0,
         reason: n.reason || "Shared / MIG",
       };
-    if (!recent || held(old) !== held(n)) return n;
+    if (!recent || held(old) !== held(n)) return { ...n, telemetry };
     return { ...n, devices, verified, telemetry, model, reason };
   });
 }
-// A refresh can break off between two readings. Show the last complete one again.
+// A refresh can break off between two readings. Its counts are still newer than those before.
 function dropPartial() {
   if (!data?.partial) return;
-  data = complete ?? {
-    ...data,
-    partial: 0,
-    nodes: data.nodes.map((n) =>
-      n.pending
-        ? {
-            ...n,
-            pending: false,
-            telemetry: "The refresh ended before the exporter answered.",
-          }
-        : n,
-    ),
-  };
+  const telemetry = "The refresh ended before the exporter answered.";
+  const ended = (n) => (n.pending ? { ...n, pending: false, telemetry } : n);
+  data = { ...data, partial: 0, nodes: data.nodes.map(ended) };
   render();
 }
 async function refresh(byUser) {
@@ -607,7 +597,7 @@ async function refresh(byUser) {
       }
       if (next.time !== data?.time) settled = verified;
       data = next;
-      received = Date.now();
+      received = started; // The counts are from the start of a refresh, which can take minutes.
       error = false;
       render();
       seen = next.partial;

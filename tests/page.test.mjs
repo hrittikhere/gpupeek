@@ -215,7 +215,7 @@ test("a failed refresh keeps the last reading and says so", async () => {
   assert.equal(page.alert.textContent, "");
 });
 
-test("a reading is as old as the time since it arrived", async () => {
+test("a reading is as old as the refresh that brought it", async () => {
   const page = await dashboard(reading(null, -86_400)); // Another clock
   assert.match(page.sync.innerHTML, /Updated/);
   page.now += 110_000;
@@ -225,6 +225,11 @@ test("a reading is as old as the time since it arrived", async () => {
   page.tick();
   assert.match(page.sync.innerHTML, /Last read/);
   assert.match(page.alert.textContent, /^This reading is out of date/);
+  const asleep = await dashboard(reading());
+  asleep.reload.onclick({});
+  asleep.now += 8 * 3600_000; // The computer sleeps in the middle of a refresh.
+  await asleep.answer(reading(null, 1));
+  assert.match(asleep.sync.innerHTML, /Last read/);
 });
 
 test("refresh by timer and on return to the tab, one at a time", async () => {
@@ -239,6 +244,7 @@ test("refresh by timer and on return to the tab, one at a time", async () => {
   assert.equal(page.asked.length, 1);
   page.now += 60_000;
   page.visibility();
+  assert.equal(page.asked.length, 2);
   page.reload.onclick({});
   await page.answer(reading(null, 65));
   assert.equal(page.asked.length, 2);
@@ -276,6 +282,12 @@ test("devices stay in place while they are read again", async () => {
     assert.match(page.row("worker-05"), /GPU 3/);
     assert.match(page.row("worker-06"), kept ? /GPU 3/ : /Reading devices/);
   }
+  const ended = await dashboard(reading());
+  const without = partial(1, undefined, 60, (_, node) =>
+    Object.assign(node("worker-06"), { jobs: [], allocated: 0, free: 4 }),
+  );
+  await ended.refresh(without, NEVER);
+  assert.match(ended.row("worker-06"), /Reading devices… 4 \/ 4$/);
   const page = await dashboard(reading());
   page.now += 200_000; // Too old by now
   await page.refresh(partial(1, undefined, 200), NEVER);
@@ -322,18 +334,25 @@ test("slices that only DCGM shows never count as free GPUs", async () => {
     assert.match(page.jobRows.innerHTML, /new-user/);
     assert.doesNotMatch(page.jobRows.innerHTML, /old-user/);
   }
+  // Without slicing, 28 units become 4 GPUs again.
+  const off = await dashboard(
+    reading((_, node) =>
+      Object.assign(node("worker-02"), { shared: true, free: 0, total: 28 }),
+    ),
+  );
+  await off.refresh(partial(1, undefined, 60), NEVER);
+  assert.match(off.row("worker-02"), /Ready Reading devices… 4 \/ 4$/);
 });
 
-test("a refresh that breaks off does not leave a mix of two readings", async () => {
+test("a refresh that breaks off keeps its newer counts", async () => {
   const page = await dashboard(reading());
-  const before = page.nodes.innerHTML;
   page.now += 60_000;
   const counts = partial(1, undefined, 60, (_, node) =>
     Object.assign(node("worker-01"), { free: 0, reason: "Cordoned" }),
   );
   await page.refresh(counts);
-  assert.match(page.alert.textContent, /^Refresh failed\. .*last successful/);
-  assert.equal(page.nodes.innerHTML, before);
+  assert.match(page.alert.textContent, /^Refresh failed\. .*could read/);
+  assert.match(page.row("worker-01"), /Cordoned .* 0 \/ 4$/);
   assert.doesNotMatch(page.sync.innerHTML, /reading devices/);
   // Without an earlier reading there are at least the counts.
   const first = await dashboard(partial(1));
@@ -379,9 +398,13 @@ test("a node says why its devices are missing", async () => {
   page.toggle("worker-05");
   assert.match(page.row("worker-05"), /No answer\./);
   // The notice must not come and go in every refresh. That moves the rows below it.
-  const notice = page.notice.textContent;
-  await page.refresh(partial(1, undefined, 60), NEVER);
-  assert.equal(page.notice.textContent, notice);
+  for (const seconds of [60, 300]) {
+    const page = await dashboard(lost());
+    const notice = page.notice.textContent;
+    page.now += seconds * 1000;
+    await page.refresh(partial(1, undefined, seconds), NEVER);
+    assert.equal(page.notice.textContent, notice);
+  }
 });
 
 test("devices without a device plugin stay on the page during a refresh", async () => {

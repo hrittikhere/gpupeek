@@ -163,8 +163,10 @@ class Scheduling(unittest.TestCase):
             row = inventory(n, jobs, [])
             self.assertEqual((row["total"], row["free"], row["reason"]), (total, 0, reason))
             self.assertEqual(row["model"] == "CPU only", reason == "No GPUs")
+        self.assertEqual(inventory(n, [], [], note="No exporter")["telemetry"], "")
         row = inventory(n, [], [{"id": 0, "pod": ""}])  # Never registered, but DCGM sees a GPU
         self.assertEqual((row["reason"], row["model"]), ("No allocatable GPUs", "NVIDIA GPU"))
+        self.assertIn("different numbers of GPUs: 1 and 0", row["telemetry"])
 
     def test_failed_gpu_keeps_the_mapping(self):
         """Nothing says which of the unassigned devices is the failed one."""
