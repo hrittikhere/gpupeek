@@ -335,7 +335,7 @@ def collect(options):
         down = {n["metadata"]["name"] for n in nodes if blocked(n) == "Not ready"}
         stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
         exports, jobs = {}, {}
-        audit = audit_index(options.audit_log)
+        audit, missing = audit_index(options.audit_log)
         waiting = 0
         for p in pods:
             m, s = p["metadata"], p["spec"]
@@ -356,7 +356,7 @@ def collect(options):
                     dict(
                         pod=m["namespace"] + "/" + m["name"],
                         count=count,
-                        **attribution(p, audit, options.user_keys),
+                        **attribution(p, audit, options.user_keys, missing),
                     )
                 )
             elif count:

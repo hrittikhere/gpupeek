@@ -93,11 +93,24 @@ Anyone who can create a pod can give it an exporter's name, so GPUpeek does not 
 
 GPUpeek shows the source beside each identity. It never uses the computer's login name, file owner, service account or container UID as the human submitter.
 
-1. With `--audit-log /path/to/events.jsonl`, GPUpeek reads a local Kubernetes audit export. It matches successful create events by namespace, name and UID, skips system identities, and follows recorded controller references when available. An audit identity can still represent a shared account. A log without matching UIDs cannot establish who submitted a pod.
+1. With `--audit-log /path/to/events.jsonl`, GPUpeek reads a local Kubernetes audit export with one event per line. Repeat the flag for rotated files or several API servers. It matches the events that created a pod or its workload by namespace, name and UID, skips system identities, and follows the controller references recorded at creation. **Owner reference** marks a name found through a link that someone could have made up. Such a link comes from the pod as it is now, or from any account other than Kubernetes' own controllers. If a portal acts for a person, GPUpeek names the person and adds `via` and the portal's account. With `kubectl --as-group=system:masters` an administrator can type any name, so GPUpeek names the account that signed in and adds `as` and the typed name. The name is the creator of the workload. GPUpeek doesn't show who scaled or changed it later. An audit identity can still represent a shared account.
 2. Otherwise it checks pod annotations and labels in order of key preference. Defaults are `submitted-by`, `kubeflow.org/user`, `hub.jupyter.org/username` and `username`. Set `--user-key team.example/submitter` to replace the defaults. Repeat the flag to supply more keys. These are declared values and can be edited.
 3. **Unknown** means neither source provided a usable identity. The expanded view lists the service account and Linux container UID separately.
 
 For controller-created pods, propagate a submitter annotation through the workload's pod template or supply an authorized audit export containing the relevant create events. GPUpeek reads the audit file on each refresh. Keep that file private and scoped to the selected cluster.
+
+Only the `RequestResponse` audit level records the UID of a new object. This rule is enough if it comes first in the policy, because the first matching rule counts. Add the API groups of other controllers that create GPU pods, such as `kubeflow.org`. Server-side apply creates objects with `patch`.
+
+```yaml
+- level: RequestResponse
+  verbs: [create, patch]
+  resources:
+  - {group: "", resources: [pods]}
+  - {group: apps}
+  - {group: batch}
+```
+
+Cloud services often wrap each event. Extract the original events first, for example with `jq -r '.events[].message' export.json > events.jsonl`.
 
 ## Metric reference
 

@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import sqlite3
 import subprocess
 import webbrowser
@@ -63,9 +64,10 @@ def main():
     )
     parser.add_argument(
         "--audit-log",
+        action="append",
         type=Path,
         metavar="JSONL",
-        help="Match an authorized Kubernetes audit export by UID",
+        help="Match an authorized Kubernetes audit export by UID (repeatable)",
     )
     parser.add_argument(
         "--history",
@@ -80,8 +82,9 @@ def main():
         except (OSError, ValueError, sqlite3.Error) as exc:
             parser.error(f"Cannot read history ({type(exc).__name__})")
         return
-    if options.audit_log and not options.audit_log.is_file():
-        parser.error("Provide a readable audit JSONL file.")
+    for path in options.audit_log or ():
+        if not os.path.isfile(path):
+            parser.error(f"Cannot read the audit log {path}.")
     options.user_keys = options.user_keys or DEFAULT_KEYS
     if not options.demo and not options.context:
         try:
