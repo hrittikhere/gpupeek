@@ -1,5 +1,7 @@
 import json
+import time
 import unittest
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -26,6 +28,22 @@ class Scheduling(unittest.TestCase):
             "initContainers": [dict(container(2), restartPolicy="Always"), container(3)],
         }
         self.assertEqual(cluster.demand(pod), 5)
+
+    def test_quantities_as_the_api_server_stores_them(self):
+        for text, count in (
+            ("4", 4),
+            ("+4", 4),
+            ("4.", 4),
+            ("1k", 1000),
+            ("+2Ki", 2048),
+            ("2E0", 2),
+            ("1e+3", 1000),
+            ("100e4998", 10**9),
+        ):
+            self.assertEqual(cluster.demand({"containers": [container(text)]}), count, text)
+        n = node()
+        n["metadata"]["labels"] = {GPU + ".count": "unknown"}
+        self.assertEqual(inventory(n, [], [])["total"], 2)
 
     def test_do_not_double_count(self):
         c = container(2)
@@ -99,6 +117,14 @@ class Scheduling(unittest.TestCase):
             "spec": {"containers": [], "nodeName": "worker"},
             "status": {"phase": "Running"},
         }
+        dead = node()
+        dead["metadata"]["name"] = "dead"
+        dead["status"]["conditions"][0]["status"] = "Unknown"
+        lost = {
+            **exporter,
+            "metadata": {"namespace": "observability", "name": "nvidia-dcgm-exporter-b"},
+            "spec": {"containers": [], "nodeName": "dead"},
+        }
         opts = SimpleNamespace(
             context="research",
             audit_log=None,
@@ -109,16 +135,18 @@ class Scheduling(unittest.TestCase):
             user_keys=["username"],
         )
 
+        listed, fetched = [], {}
+
         def read(ctx, path, timeout=45):
             self.assertEqual(ctx, "research")
+            listed.append(path.partition("?")[0])
             if path.startswith("/api/v1/nodes?"):
-                return json.dumps({"items": [node()]})
-            if path.startswith("/api/v1/pods?"):
-                return json.dumps({"items": [finished, waiting, pod, exporter]})
-            self.assertEqual(
-                path,
-                "/api/v1/namespaces/observability/pods/nvidia-dcgm-exporter-a:9400/proxy/metrics",
-            )
+                return json.dumps({"items": [node(), dead]})
+            return json.dumps({"items": [finished, waiting, pod, exporter, lost]})
+
+        def fetch(address, path, timeout):
+            self.assertEqual(address, "gateway")
+            fetched[path] = timeout
             # NODE_NAME is unset here, so the exporter reports its own pod name.
             host = 'Hostname="nvidia-dcgm-exporter-a"'
             return (
@@ -126,11 +154,21 @@ class Scheduling(unittest.TestCase):
                 f'DCGM_FI_DEV_GPU_UTIL{{gpu="1",{host}}} 0'
             )
 
-        with patch.object(cluster, "read", side_effect=read):
+        with (
+            patch.object(cluster, "read", side_effect=read),
+            patch.object(cluster, "fetch", side_effect=fetch),
+            patch.object(cluster, "gateway", return_value=nullcontext("gateway")),
+        ):
             data = cluster.collect(opts)
             self.assertEqual(data["waiting"], 2)
             self.assertTrue(data["nodes"][0]["verified"])
             self.assertEqual(data["nodes"][0]["jobs"][0]["user"], "sam")
+            # kubectl get --raw follows redirects, so it must read nothing but the lists.
+            self.assertEqual(sorted(listed), ["/api/v1/nodes", "/api/v1/pods"])
+            pods = "/api/v1/namespaces/observability/pods/nvidia-dcgm-exporter-"
+            self.assertEqual(
+                fetched, {pods + "a:9400/proxy/metrics": 15, pods + "b:9400/proxy/metrics": 3}
+            )
             opts.no_metrics = True
             self.assertFalse(cluster.collect(opts)["nodes"][0]["verified"])
 
@@ -172,6 +210,13 @@ DCGM_FI_DEV_GPU_UTIL_RATIO{hostname="else",gpu="2"} 0.7"""
         for name in ("NVLINK_BANDWIDTH_TOTAL", "NVLINK_THROUGHPUT_TOTAL"):
             device = dcgm.parse(f'DCGM_FI_DEV_{name}{{gpu="0"}} 14200', "worker")[0]
             self.assertEqual(device["nvlink"], 14_200_000_000)
+
+    def test_long_line_does_not_freeze_the_parser(self):
+        for rest in ("b" * 10**5, 'x="' + "b" * 10**5, 'x="' + r"\"" * 10**5):
+            started = time.process_time()
+            device = dcgm.parse('DCGM_FI_DEV_GPU_UTIL{gpu="0",' + rest + "} 5", "worker")[0]
+            self.assertEqual(device["util"], 0.05)
+            self.assertLess(time.process_time() - started, 5)
 
     def test_multiple_claimants(self):
         raw = "\n".join(

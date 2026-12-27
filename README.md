@@ -79,6 +79,8 @@ kubectl auth can-i get pods --subresource=proxy -n gpu-operator
 
 GPUpeek discovers running pods by names, container names or app labels containing `dcgm-exporter`. It reads `/metrics` from one exporter per node on port 9400 by default. In a shared cluster, set `--exporter-namespace` to the namespace you trust. The dashboard makes no cluster changes and never executes commands in pods.
 
+Anyone who can create a pod can give it an exporter's name, so GPUpeek does not trust exporter replies. `kubectl get --raw` would follow a redirect from such a pod and send your token to its target. GPUpeek instead reads exporters through a `kubectl proxy` that runs only during a refresh and accepts only exporter metrics paths. It listens on a Unix socket that only your user can open. On Windows it is a loopback port that answers only under a random path, which other local users cannot guess. GPUpeek never follows a redirect and shows no telemetry for that node. The numbers are still whatever a pod reports, so `--exporter-namespace` remains the way to say which exporters you trust.
+
 ## How availability works
 
 - **Free** counts allocatable `nvidia.com/gpu` units remaining after bound, nonterminal pod requests. GPUpeek excludes unready, cordoned and deleting nodes, and nodes with a `NoSchedule` or `NoExecute` taint. CPU, memory, affinity and quotas can still prevent scheduling.
@@ -182,7 +184,7 @@ The browser refreshes once per minute by default and pauses polling in a hidden 
 
 The web server listens on IPv4 loopback only. Anyone with access to that local port can read the dashboard. Treat cluster names, snapshots, audit files and history databases as private. Keep them out of source control. The screenshots in this README come from `--demo`.
 
-If a refresh fails, the page marks its last reading as stale. Check your connection, context, optional files and permissions. If only device metrics are missing, try `--no-metrics` to check the Kubernetes path independently.
+If a refresh fails, the page marks its last reading as stale. Check your connection, context, optional files and permissions. If only device metrics are missing, try `--no-metrics` to check the Kubernetes path independently. When `kubectl proxy` cannot start, GPUpeek prints the reason. If your `kubectl` has a temporary folder of its own, set `TMPDIR` to a folder that both can use.
 
 ## Development
 

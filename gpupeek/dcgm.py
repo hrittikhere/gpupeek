@@ -23,7 +23,8 @@ FIELDS = {
     "NVLINK_THROUGHPUT_TOTAL": ("nvlink", 1e6),
     "NVLINK_BANDWIDTH_TOTAL": ("nvlink", 1e6),
 }
-LABELS = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
+# Linear even on a long line with an open quote, which anyone's pod can send.
+LABELS = re.compile(r'\b(\w+)="([^"\\]*(?:\\.[^"\\]*)*)"')
 
 
 def parse(raw, *hosts):
