@@ -119,10 +119,11 @@ class CommandLine(unittest.TestCase):
             patch.object(cli.webbrowser, "open", side_effect=browse),
             patch.object(cli, "create_server", side_effect=keep),
         ):
-            run = threading.Thread(target=self.run_cli, args=("--demo", "--port", port))
+            args = ("--demo", "--port", port)
+            run = threading.Thread(target=self.run_cli, args=args, daemon=True)
             run.start()
-            self.addCleanup(run.join)  # It gives back sys.stdout and sys.stderr.
-            self.addCleanup(lambda: servers[0].shutdown())
+            self.addCleanup(run.join, 10)  # It gives back sys.stdout and sys.stderr.
+            self.addCleanup(lambda: [httpd.shutdown() for httpd in servers])
             self.assertTrue(opened.wait(10))
             client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             self.addCleanup(client.close)

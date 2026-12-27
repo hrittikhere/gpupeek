@@ -14,12 +14,13 @@ import tempfile
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from gpupeek import cluster
+from gpupeek.server import Server
 
 SAMPLE = b'DCGM_FI_DEV_GPU_UTIL{gpu="0"} 5\n'
 PORT = 9401  # Not the default
@@ -54,7 +55,7 @@ class Replies(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Exporter)
+        server = Server(("127.0.0.1", 0), Exporter)
         self.addCleanup(server.server_close)
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(server.shutdown)

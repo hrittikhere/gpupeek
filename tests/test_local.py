@@ -35,6 +35,12 @@ class Local(unittest.TestCase):
 
         return get
 
+    def test_start_does_not_look_up_names(self):
+        with patch("socket.getfqdn", side_effect=AssertionError("This is slow on macOS")):
+            httpd = server.create_server(0, list)
+        self.addCleanup(httpd.server_close)
+        self.assertEqual(httpd.server_port, httpd.server_address[1])
+
     def test_assets_and_loopback(self):
         get = self.serve(lambda: [demo.example()])
         for path in ("/", "/app.js", "/style.css"):

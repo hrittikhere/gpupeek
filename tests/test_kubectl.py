@@ -5,13 +5,14 @@ import os
 import shutil
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from gpupeek import cluster
+from gpupeek.server import Server
 
 METRICS = "/api/v1/namespaces/ml/pods/dcgm-exporter-{}:9400/proxy/metrics"
 
@@ -60,7 +61,8 @@ class RealKubectl(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Api)
+        server = Server(("127.0.0.1", 0), Api)
+        server.handle_error = lambda *_: None  # kubectl is ended with its connections open.
         self.addCleanup(server.server_close)
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(server.shutdown)

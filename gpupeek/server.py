@@ -8,6 +8,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 from .cluster import reason
 
@@ -62,6 +63,11 @@ class Cache:
 
 class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"  # On Windows this would share a port that is in use.
+
+    def server_bind(self):
+        # HTTPServer also looks up the name of the address, which can take many seconds on macOS.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 def create_server(port, fetch):
