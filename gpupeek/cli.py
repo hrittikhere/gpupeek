@@ -49,6 +49,13 @@ def main():
         "--exporter-port", type=port_number, default=9400, help="Exporter HTTP port (default: 9400)"
     )
     parser.add_argument(
+        "--tolerate",
+        action="append",
+        default=[],
+        metavar="KEY[=VALUE]",
+        help=f"Count nodes with this taint as available (repeatable, {cluster.GPU} is always included)",
+    )
+    parser.add_argument(
         "--user-key",
         action="append",
         dest="user_keys",

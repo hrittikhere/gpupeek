@@ -308,6 +308,11 @@ function detail(r) {
           "No GPU requests") +
         "</p>"
       : "") +
+    (r.taints?.length
+      ? "<p>Pods need a toleration for " +
+        r.taints.map(esc).join(", ") +
+        " to run on this node.</p>"
+      : "") +
     (rows
       ? "<table><thead><tr>" +
         cols.map((c) => "<th>" + c + "</th>").join("") +

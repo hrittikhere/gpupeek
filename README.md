@@ -63,6 +63,7 @@ On Windows use `.venv\Scripts\Activate.ps1` in PowerShell. Each command below al
 | Choose a context and local port | `gpupeek --context research --port 8800` |
 | Limit exporter discovery to a trusted namespace | `gpupeek --exporter-namespace gpu-operator --exporter-port 9400` |
 | Show scheduler counts without contacting exporters | `gpupeek --no-metrics` |
+| Count nodes with a custom taint as available | `gpupeek --tolerate dedicated=ml` |
 | Collect one JSON reading for a script | `gpupeek --once` |
 | Start without opening a browser | `gpupeek --no-browser` |
 
@@ -80,7 +81,8 @@ GPUpeek discovers running pods by names, container names or app labels containin
 
 ## How availability works
 
-- **Free** counts allocatable `nvidia.com/gpu` units remaining after bound, nonterminal pod requests. GPUpeek excludes unready, cordoned, deleting and hard-tainted nodes. CPU, memory, affinity and quotas can still prevent scheduling.
+- **Free** counts allocatable `nvidia.com/gpu` units remaining after bound, nonterminal pod requests. GPUpeek excludes unready, cordoned and deleting nodes, and nodes with a `NoSchedule` or `NoExecute` taint. CPU, memory, affinity and quotas can still prevent scheduling.
+- **Taints** keyed `nvidia.com/gpu` don't hide a node. By Kubernetes convention that key keeps a node for pods that request GPUs. Some clusters add the matching toleration for you. On others your pod must declare it, so expand a node to see which tolerations it needs. Use `--tolerate KEY` or `--tolerate KEY=VALUE` for other taints your pods accept, and repeat the flag for more.
 - **Allocated** includes reservations while containers start or terminate. **Idle** means an allocated device reported 0% utilization in this sample. A short gap between kernels can produce this reading.
 - **Unverified** means the device count or pod mappings disagree, or exporter data is missing. GPUpeek keeps scheduler counts visible and withholds uncertain device assignments. Check exporter permissions, node hostname labels and Kubernetes pod mapping.
 - **Memory** is device-wide VRAM from DCGM. Power and NVLink throughput appear when the exporter exposes them. A dash means no reading. GPUpeek targets exclusive whole GPUs. MIG, time slicing, MPS and DRA allocation accounting are outside its scope.
@@ -115,16 +117,16 @@ GPUpeek reads the following subset of [NVIDIA DCGM Exporter metrics](https://git
 
 **Reading the numbers.** VRAM occupancy and GPU utilization measure different things. GPU 0 in the [compact view](#compare-per-gpu-dcgm-metrics) holds 119.0 GiB out of 277.5 GiB, or **42.9% of capacity**. Its utilization ratio of 0.12 displays as **12%**. The exporter already supplies an NVLink rate, so 14,200,000,000 bytes/s displays as **14.2 GB/s**. The dashboard rounds for display. Reports use the underlying readings.
 
-**Compatibility.** GPUpeek also accepts the older suffixes `FB_USED`, `FB_FREE`, `FB_RESERVED` and `FB_TOTAL` (MiB × 2²⁰), `GPU_UTIL` (percent ÷ 100), `GPU_TEMP` (°C) and `POWER_USAGE` (W). If capacity is absent, GPUpeek adds used and free bytes, plus reserved bytes when available. It omits invalid capacity and skips missing readings. A dash in the dashboard means unavailable. A measured zero is retained.
+**Compatibility.** GPUpeek also accepts the older suffixes `FB_USED`, `FB_FREE`, `FB_RESERVED` and `FB_TOTAL` (MiB × 2²⁰), `GPU_UTIL` (percent ÷ 100), `GPU_TEMP` (°C), `POWER_USAGE` (W), and `NVLINK_BANDWIDTH_TOTAL` or `NVLINK_THROUGHPUT_TOTAL` (MB/s × 10⁶). If capacity is absent, GPUpeek adds used and free bytes, plus reserved bytes when available. It omits invalid capacity and skips missing readings. A dash in the dashboard means unavailable. A measured zero is retained.
 
 ### Kubernetes fields and calculated status
 
 | Dashboard field | Stored JSON fields | Source or rule |
 | --- | --- | --- |
-| Device and workload | `devices[].id`, `pod`, `container` | DCGM's node-local GPU index, namespace/pod and container labels. Match within the same node. |
+| Device and workload | `devices[].id`, `pod`, `container` | DCGM's node-local GPU index, namespace/pod and container labels. Match within the same node. The exporter's hostname label must be the node name, its hostname label or address, or the exporter pod's own name. |
 | Allocation | `devices[].state`, `idle` | Verified devices are `allocated`, `free` or `held` (blocked node). Unverified devices are `unknown`. Only a verified allocated device with an exact zero utilization reading is marked idle. |
 | Mapping confidence | `nodes[].verified`, optional `devices[].conflict` | Device count must equal both node total and allocatable count. Per-pod GPU counts must agree with bound requests. Conflicting claims or identified sharing prevent verification. |
-| Node status | `nodes[].name`, `model`, `ready`, `reason` | Node name, product label, Ready condition and the reason a node is excluded. |
+| Node status | `nodes[].name`, `model`, `ready`, `reason`, `taints` | Node name, product label, Ready condition, the reason a node is excluded, and its `NoSchedule` and `NoExecute` taints. |
 | Node capacity | `nodes[].total`, `allocated`, `free` | Total is the maximum of GPU capacity, allocatable count and GPU count label. Allocated sums bound pod demand. Eligible nodes have `max(0, allocatable − allocated)` free, otherwise zero. |
 | Pod reservation | `nodes[].jobs[].pod`, `count` | Namespace/pod and requested GPUs. Use the larger of request and limit per container. Compare steady-state demand against peak init demand, including restartable sidecars, then add pod overhead. |
 | Submitted by | `jobs[].user`, `source` | Audit actor or declared metadata and its provenance. Empty values display as Unknown. |

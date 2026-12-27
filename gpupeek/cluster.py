@@ -52,10 +52,18 @@ def exporter(pod, namespace):
     return any("dcgm-exporter" in name for name in names)
 
 
-def metrics(context, host, meta, port):
+def host_names(n):
+    """Names an exporter on this node may report. NODE_NAME is optional in its deployment."""
+    m = n["metadata"]
+    addresses = [a["address"] for a in n["status"].get("addresses", [])]
+    return [m["name"], m.get("labels", {}).get("kubernetes.io/hostname", ""), *addresses]
+
+
+def metrics(context, hosts, meta, port):
     path = f"/api/v1/namespaces/{meta['namespace']}/pods/{meta['name']}:{port}/proxy/metrics"
     try:
-        return dcgm.parse(read(context, path, 15), host)
+        # Without NODE_NAME the exporter labels samples with its own hostname, the pod name.
+        return dcgm.parse(read(context, path, 15), *hosts, meta["name"])
     except (OSError, subprocess.SubprocessError, ValueError):
         return []
 
@@ -77,7 +85,20 @@ def demand(spec):
     )
 
 
-def blocked(n):
+def hard_taints(n):
+    return [t for t in n["spec"].get("taints", []) if t["effect"] in ("NoSchedule", "NoExecute")]
+
+
+def taint_text(t):
+    return t["key"] + ("=" + t["value"] if t.get("value") else "") + ":" + t["effect"]
+
+
+def tolerated(t, tolerate):
+    """By convention, a taint keyed by the resource name keeps a node for pods that request it."""
+    return t["key"] in (GPU, *tolerate) or f"{t['key']}={t.get('value', '')}" in tolerate
+
+
+def blocked(n, tolerate=()):
     m, s, status = n["metadata"], n["spec"], n["status"]
     labels = m.get("labels", {})
     if not any(
@@ -86,7 +107,7 @@ def blocked(n):
         return "Not ready"
     if m.get("deletionTimestamp") or s.get("unschedulable"):
         return "Cordoned"
-    if any(t["effect"] in ("NoSchedule", "NoExecute") for t in s.get("taints", [])):
+    if not all(tolerated(t, tolerate) for t in hard_taints(n)):
         return "Tainted"
     if (
         labels.get(GPU + ".sharing-strategy", "none") not in ("", "none")
@@ -98,12 +119,12 @@ def blocked(n):
     return ""
 
 
-def inventory(n, assigned, devices):
+def inventory(n, assigned, devices, tolerate=()):
     m, status = n["metadata"], n["status"]
     labels = m.get("labels", {})
     cap = int(status.get("allocatable", {}).get(GPU, 0))
     size = max(cap, int(status.get("capacity", {}).get(GPU, 0)), int(labels.get(GPU + ".count", 0)))
-    reason = blocked(n)
+    reason = blocked(n, tolerate)
     if not reason and not size:
         reason = "No GPUs"
     busy = sum(j["count"] for j in assigned)
@@ -132,6 +153,7 @@ def inventory(n, assigned, devices):
         ),
         ready=reason != "Not ready",
         reason=reason,
+        taints=[taint_text(t) for t in hard_taints(n)],
         total=size,
         allocated=busy,
         free=free,
@@ -146,6 +168,7 @@ def collect(options):
     with cf.ThreadPoolExecutor(max_workers=12) as pool:
         a, b = [pool.submit(items, context, name) for name in ("nodes", "pods")]
         nodes, pods = a.result(), b.result()
+        hosts = {n["metadata"]["name"]: host_names(n) for n in nodes}
         stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
         exports, jobs = {}, {}
         audit = audit_index(options.audit_log)
@@ -156,12 +179,12 @@ def collect(options):
                 continue
             host = s.get("nodeName")
             if (
-                host
+                host in hosts
                 and not options.no_metrics
                 and host not in exports
                 and exporter(p, options.exporter_namespace)
             ):
-                exports[host] = pool.submit(metrics, context, host, m, options.exporter_port)
+                exports[host] = pool.submit(metrics, context, hosts[host], m, options.exporter_port)
             count = demand(s)
             if count and host:
                 jobs.setdefault(host, []).append(
@@ -177,7 +200,7 @@ def collect(options):
         for n in nodes:
             host = n["metadata"]["name"]
             devices = exports[host].result() if host in exports else []
-            rows.append(inventory(n, jobs.get(host, []), devices))
+            rows.append(inventory(n, jobs.get(host, []), devices, options.tolerate))
     return dict(
         time=stamp,
         cluster=context,

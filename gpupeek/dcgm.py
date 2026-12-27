@@ -20,12 +20,16 @@ FIELDS = {
     "BOARD_POWER_WATTS": ("watts", 1),
     "POWER_USAGE": ("watts", 1),
     "NVLINK_THROUGHPUT_BYTES_PER_SECOND": ("nvlink", 1),
+    "NVLINK_THROUGHPUT_TOTAL": ("nvlink", 1e6),
+    "NVLINK_BANDWIDTH_TOTAL": ("nvlink", 1e6),
 }
 LABELS = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
 
 
-def parse(raw, host):
+def parse(raw, *hosts):
+    """Return one reading per GPU. Samples that name a host outside `hosts` are skipped."""
     data = {}
+    known = {h.lower() for h in hosts}
     for line in raw.splitlines():
         if not line.startswith("DCGM_FI_DEV_"):
             continue
@@ -35,7 +39,7 @@ def parse(raw, host):
             continue
         body, _, values = part.rpartition("}")
         tags = {k.lower(): v for k, v in LABELS.findall(body)}
-        if tags.get("hostname") and tags["hostname"] != host:
+        if tags.get("hostname") and tags["hostname"].lower() not in known:
             continue
         if not tags.get("gpu", "").isdigit():
             continue
