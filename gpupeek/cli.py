@@ -102,9 +102,9 @@ def run():
         try:
             if not options.context:
                 options.context = cluster.kubectl("config", "current-context").strip()
-            # A login helper can ask the user something here, before reads run side by side. Only a
-            # person at a terminal needs the time for that.
-            person = sys.stdin and sys.stdin.isatty()
+            # A login helper can ask the user something here, before reads run side by side. That
+            # takes time. A scheduled run has nobody to ask.
+            person = not options.once or (sys.stdin and sys.stdin.isatty())
             cluster.read(options.context, "/api/v1/nodes?limit=1", timeout=300 if person else 45)
         except FileNotFoundError:
             sys.exit("GPUpeek needs kubectl, and it is not on your PATH. Try --demo without it.")

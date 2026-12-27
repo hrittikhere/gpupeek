@@ -66,12 +66,16 @@ class CommandLine(unittest.TestCase):
 
     def test_time_for_a_login(self):
         """A scheduled run must not wait minutes for a person."""
-        for terminal, seconds in ((True, 300), (False, 45)):
+        for args, terminal, seconds in (
+            (["--once"], True, 300),
+            (["--once"], False, 45),
+            ([], False, 300),  # Started from an IDE, for example. The login can open a browser.
+        ):
             with (
                 patch.object(sys, "stdin", Mock(isatty=lambda: terminal)),
                 patch.object(cluster, "read", side_effect=KeyboardInterrupt) as read,
             ):
-                code, out, err = self.run_cli("--context", "lab")
+                code, out, err = self.run_cli("--context", "lab", *args)
             self.assertEqual((code, out, err), (130, "", ""))
             self.assertEqual(read.call_args.kwargs, {"timeout": seconds})
 
