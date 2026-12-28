@@ -1,0 +1,499 @@
+// Run the real app.js on a stand-in page. No packages and no build step.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+
+const root = new URL("..", import.meta.url);
+const asset = (name) =>
+  readFileSync(new URL("gpupeek/static/" + name, root), "utf8");
+const python =
+  process.env.PYTHON ?? (process.platform === "win32" ? "python" : "python3");
+const demo = JSON.parse(
+  execFileSync(python, ["-m", "gpupeek", "--demo", "--once"], { cwd: root }),
+);
+const NEVER = Symbol("a request that gets no answer");
+
+/** The demo, changed and read some seconds later. */
+function reading(change, seconds = 0) {
+  const next = structuredClone(demo);
+  next.time = new Date(Date.parse(demo.time) + seconds * 1000).toISOString();
+  change?.(next, (name) => next.nodes.find((n) => n.name === name));
+  return next;
+}
+/** A reading in which the exporters of these nodes, or of all nodes, have not answered. */
+const partial = (number, names, seconds, change) =>
+  reading((data, node) => {
+    data.partial = number;
+    for (const n of data.nodes)
+      if (names?.includes(n.name) ?? true)
+        Object.assign(n, { devices: [], verified: false, pending: true });
+    change?.(data, node);
+  }, seconds);
+
+const count = (html, text) => html.split(text).length - 1;
+const text = (html) =>
+  html
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+const cells = (row) =>
+  [...row.matchAll(/<td.*?<\/td>/g)].map(([cell]) => text(cell));
+
+/** Enough of an element for app.js. A focused row loses the focus when it is replaced. */
+function element(page) {
+  let html = "";
+  const lose = (old) => {
+    if (page.focused && old.includes(`data-node="${page.focused}"`))
+      page.focused = undefined;
+  };
+  return {
+    value: "60",
+    setAttribute() {},
+    removeAttribute() {},
+    get innerHTML() {
+      return html;
+    },
+    set innerHTML(next) {
+      lose(html);
+      html = next;
+      this.textContent = text(next);
+    },
+    get children() {
+      const rows = html.split(/(?=<div class="(?:item|workgrid workrow)")/);
+      return rows.map((_, i) => ({
+        set outerHTML(row) {
+          lose(rows[i]);
+          rows[i] = row;
+          html = rows.join("");
+          page.replaced++;
+        },
+      }));
+    },
+  };
+}
+
+/** Load the page. Each reply answers one request, and without one the request fails. */
+async function dashboard(...replies) {
+  const page = { asked: [], now: Date.parse(demo.time), replaced: 0 };
+  // Only ids present in index.html resolve, so a renamed id fails here as in a browser.
+  for (const [, id] of asset("index.html").matchAll(/\bid="(\w+)"/g))
+    page[id] = element(page);
+  page.filters = ["all", "free", "full"].map((filter) => ({
+    dataset: { filter },
+    setAttribute() {},
+  }));
+  // Every request and its answer take a few turns of the event loop.
+  const settle = async (turns = 9) => {
+    while (turns--) await new Promise(setImmediate);
+  };
+  const row = (node) => ({
+    dataset: { node },
+    focus: () => (page.focused = node),
+  });
+  page.toggle = (node) =>
+    page.nodes.onclick({ target: { closest: () => row(node) } });
+  page.answer = (...more) => (replies.push(...more), settle());
+  page.refresh = (...more) => (page.reload.onclick({}), page.answer(...more));
+  page.row = (node) =>
+    text(
+      page.nodes.innerHTML
+        .split('<div class="item">')
+        .find((html) => html.includes(`data-node="${node}"`)),
+    );
+  const document = {
+    hidden: false,
+    addEventListener: (_, listener) => (page.visibility = listener),
+    getElementById: (id) => page[id] ?? null,
+    get activeElement() {
+      return { dataset: { node: page.focused } };
+    },
+    querySelector(selector) {
+      const node = selector.match(/^\[data-node="(.*)"\]$/)[1];
+      return page.nodes.innerHTML.includes(selector.slice(1, -1))
+        ? row(node)
+        : null;
+    },
+    querySelectorAll: (selector) =>
+      selector === "[data-filter]" ? page.filters : [],
+  };
+  page.document = document;
+  vm.runInNewContext(asset("app.js"), {
+    AbortSignal: { timeout() {} },
+    CSS: { escape: String },
+    Date: class extends Date {
+      static now = () => page.now;
+    },
+    clearTimeout: () => (page.timer = undefined),
+    document,
+    fetch: async (path) => {
+      page.asked.push(path);
+      await settle(1);
+      if (replies[0] === NEVER) return new Promise(() => {});
+      return { ok: replies.length > 0, json: async () => replies.shift() };
+    },
+    navigator: {
+      clipboard: { writeText: async (names) => (page.copied = names) },
+    },
+    setInterval: (tick) => (page.tick = tick),
+    setTimeout: (run, wait) => (page.timer = { run, wait }),
+  });
+  await settle();
+  return page;
+}
+
+test("demo totals, filters and copied node names", async () => {
+  const page = await dashboard(reading());
+  assert.equal(page.alert.textContent + page.notice.textContent, "");
+  assert.match(
+    text(page.summary.innerHTML),
+    /^Free GPUs 11 \/ 24 46% free Total nodes 6 6 ready .* 2 \/ 6 2 fully allocated$/,
+  );
+  assert.equal(count(page.summary.innerHTML, '<i class="free">'), 11);
+  assert.equal(count(page.summary.innerHTML, '<i class="allocated">'), 13);
+  assert.equal(page.specs.textContent, "NVIDIA GB300 · 4 GPUs per node");
+  assert.equal(page.jobTotal.textContent, "5 pods");
+  assert.equal(count(page.jobRows.innerHTML, 'class="meter'), 13);
+  assert.match(page.jobNote.textContent, /^1 allocated GPU shows 0%/);
+  await page.copy.onclick();
+  assert.equal(page.copied, "worker-01\nworker-02");
+  const shown = page.filters.map((filter) => {
+    filter.onclick();
+    return count(page.nodes.innerHTML, "data-node=");
+  });
+  assert.deepEqual(shown, [6, 4, 2]);
+});
+
+test("each device row names the pod that holds it", async () => {
+  const page = await dashboard(reading());
+  page.toggle("worker-05");
+  const rows = page.nodes.innerHTML.match(/<tr><td.*?<\/tr>/g).map(cells);
+  const pod = "notebook lab Service account · runner";
+  const memory = "19.0 GiB / 277.5 GiB 6.8% of capacity";
+  assert.deepEqual(rows[2], [
+    ...["GPU 2", "Allocated Idle", "Unknown No submitter data", pod, memory],
+    ...["0%", "32 °C", "145 W", "0.0 GB/s", "1000"],
+  ]);
+  assert.deepEqual(rows[3].slice(0, 4), ["GPU 3", "Free", "—", "—"]);
+  page.toggle("worker-05");
+  assert.equal(count(page.nodes.innerHTML, "<table>"), 0);
+});
+
+test("text from the cluster is escaped", async () => {
+  const markup = '"><img src=x onerror="alert(1)">';
+  const page = await dashboard(
+    reading((data, node) => {
+      data.cluster = markup;
+      for (const n of data.nodes) {
+        n.model = n.telemetry = markup;
+        n.taints = [markup];
+        n.verified = n.name === "worker-06";
+        for (const job of n.jobs)
+          Object.assign(job, { user: markup, source: markup, account: markup });
+      }
+      node("worker-01").reason = markup;
+      node("worker-02").name = markup;
+      node("worker-05").jobs[0].pod = markup + "/" + markup;
+    }),
+  );
+  for (const n of demo.nodes) page.toggle(n.name);
+  for (const id of ["cluster", "summary", "jobRows", "nodes"]) {
+    assert.equal(count(page[id].innerHTML, "<img"), 0, id);
+    assert.equal(count(page[id].innerHTML, '"&gt;&lt;img'), 0, id);
+  }
+  assert.ok(count(page.nodes.innerHTML, "&quot;&gt;&lt;img") > 20);
+});
+
+test("a failed refresh keeps the last reading and says so", async () => {
+  const page = await dashboard(reading());
+  await page.refresh();
+  assert.match(page.alert.textContent, /^Refresh failed/);
+  assert.match(page.sync.innerHTML, /Last read/);
+  assert.equal(count(page.nodes.innerHTML, "data-node="), 6);
+  await page.refresh(reading());
+  assert.equal(page.alert.textContent, "");
+});
+
+test("a reading is as old as the refresh that brought it", async () => {
+  const page = await dashboard(reading(null, -86_400)); // Another clock
+  assert.match(page.sync.innerHTML, /Updated/);
+  page.now += 110_000;
+  page.tick();
+  assert.match(page.sync.innerHTML, /Updated/);
+  page.now += 20_000;
+  page.tick();
+  assert.match(page.sync.innerHTML, /Last read/);
+  assert.match(page.alert.textContent, /^This reading is out of date/);
+  const asleep = await dashboard(reading());
+  asleep.reload.onclick({});
+  asleep.now += 8 * 3600_000; // The computer sleeps in the middle of a refresh.
+  await asleep.answer(reading(null, 1));
+  assert.match(asleep.sync.innerHTML, /Last read/);
+});
+
+test("refresh by timer and on return to the tab, one at a time", async () => {
+  const page = await dashboard(reading());
+  assert.equal(page.timer.wait, 60_000);
+  page.document.hidden = true;
+  page.visibility();
+  assert.equal(page.timer, undefined);
+  page.now += 5_000;
+  page.document.hidden = false;
+  page.visibility();
+  assert.equal(page.asked.length, 1);
+  page.now += 60_000;
+  page.visibility();
+  assert.equal(page.asked.length, 2);
+  page.reload.onclick({});
+  await page.answer(reading(null, 65));
+  assert.equal(page.asked.length, 2);
+  page.timer.run();
+  await page.answer(reading(null, 125));
+  assert.equal(page.asked.length, 3);
+});
+
+test("counts appear before slow exporters have answered", async () => {
+  const some = partial(2, ["worker-06"]);
+  const page = await dashboard(partial(1), some, NEVER);
+  assert.deepEqual(
+    page.asked,
+    [0, 1, 2].map((n) => "/status?seen=" + n),
+  );
+  assert.match(text(page.summary.innerHTML), /^Free GPUs 11 \/ 24/);
+  assert.match(page.sync.innerHTML, /reading devices/);
+  assert.match(page.row("worker-01"), /GPU 3/);
+  assert.match(page.row("worker-06"), /Reading devices/);
+  assert.match(text(page.jobRows.innerHTML), /serving 2 requested · reading/);
+  assert.equal(page.notice.textContent, "");
+});
+
+test("devices stay in place while they are read again", async () => {
+  const other = (change) =>
+    partial(1, undefined, 60, (_, node) => change(node("worker-06").jobs[0]));
+  for (const [change, kept] of [
+    [() => {}, true],
+    [(job) => (job.pod = "serving/inference-green"), false],
+    [(job) => (job.started = "2026-01-01T00:00:00Z"), false], // Replaced under the same name
+  ]) {
+    const page = await dashboard(reading());
+    page.now += 60_000;
+    await page.refresh(other(change), NEVER);
+    assert.match(page.row("worker-05"), /GPU 3/);
+    assert.match(page.row("worker-06"), kept ? /GPU 3/ : /Reading devices/);
+  }
+  const ended = await dashboard(reading());
+  const without = partial(1, undefined, 60, (_, node) =>
+    Object.assign(node("worker-06"), { jobs: [], allocated: 0, free: 4 }),
+  );
+  await ended.refresh(without, NEVER);
+  assert.match(ended.row("worker-06"), /Reading devices… 4 \/ 4$/);
+  const page = await dashboard(reading());
+  page.now += 200_000; // Too old by now
+  await page.refresh(partial(1, undefined, 200), NEVER);
+  assert.match(page.row("worker-06"), /Reading devices/);
+});
+
+test("an exporter that fails does not bring back its last devices", async () => {
+  const page = await dashboard(reading());
+  const failed = partial(2, ["worker-01"], 60, (_, node) =>
+    Object.assign(node("worker-01"), { pending: false, telemetry: "Failed." }),
+  );
+  await page.refresh(partial(1, undefined, 60), failed, NEVER);
+  assert.match(page.row("worker-01"), /IDs unverified/);
+});
+
+test("another cluster gets nothing from the last one", async () => {
+  const page = await dashboard(reading());
+  const other = partial(1, undefined, 60, (data) => (data.cluster = "other"));
+  await page.refresh(other, NEVER);
+  assert.match(page.row("worker-06"), /Reading devices/);
+});
+
+test("slices that only DCGM shows never count as free GPUs", async () => {
+  const sliced = reading((_, node) =>
+    Object.assign(node("worker-02"), {
+      ...{ shared: true, free: 0, reason: "Shared / MIG", verified: false },
+      jobs: [{ pod: "lab/old", count: 2, user: "old-user", source: "" }],
+    }),
+  );
+  for (const later of [60, 600]) {
+    const page = await dashboard(sliced);
+    page.now += later * 1000;
+    const counts = partial(1, undefined, later, (_, node) => {
+      const job = { pod: "lab/new", count: 1, user: "new-user", source: "" };
+      node("worker-02").jobs = [job];
+    });
+    page.toggle("worker-02");
+    assert.equal(count(page.nodes.innerHTML, "<table>"), 1);
+    await page.refresh(counts, NEVER);
+    assert.equal(count(page.nodes.innerHTML, "<table>"), later < 180 ? 1 : 0);
+    page.toggle("worker-02");
+    assert.match(page.row("worker-02"), /Shared \/ MIG .* —$/);
+    assert.match(text(page.summary.innerHTML), /^Free GPUs 7 \/ 20/);
+    assert.match(page.jobRows.innerHTML, /new-user/);
+    assert.doesNotMatch(page.jobRows.innerHTML, /old-user/);
+  }
+  // Without slicing, 28 units become 4 GPUs again.
+  const off = await dashboard(
+    reading((_, node) =>
+      Object.assign(node("worker-02"), { shared: true, free: 0, total: 28 }),
+    ),
+  );
+  await off.refresh(partial(1, undefined, 60), NEVER);
+  assert.match(off.row("worker-02"), /Ready Reading devices… 4 \/ 4$/);
+});
+
+test("a refresh that breaks off keeps its newer counts", async () => {
+  const page = await dashboard(reading());
+  page.now += 60_000;
+  const counts = partial(1, undefined, 60, (_, node) =>
+    Object.assign(node("worker-01"), { free: 0, reason: "Cordoned" }),
+  );
+  await page.refresh(counts);
+  assert.match(page.alert.textContent, /^Refresh failed\. .*could read/);
+  assert.match(page.row("worker-01"), /Cordoned .* 0 \/ 4$/);
+  assert.doesNotMatch(page.sync.innerHTML, /reading devices/);
+  // Without an earlier reading there are at least the counts.
+  const first = await dashboard(partial(1));
+  assert.match(text(first.summary.innerHTML), /^Free GPUs 11 \/ 24/);
+  assert.match(first.row("worker-01"), /IDs unverified/);
+  first.toggle("worker-01");
+  assert.match(first.row("worker-01"), /refresh ended before/);
+});
+
+test("nodes that offer slices or no GPUs stay out of the figures", async () => {
+  const page = await dashboard(
+    reading((data, node) => {
+      const extra = structuredClone(node("worker-01"));
+      const other = { devices: [], jobs: [], free: 0, verified: false };
+      const cpu = { name: "cpu", total: 0, reason: "No GPUs" };
+      const mig = { name: "mig", total: 56, allocated: 56, shared: true };
+      data.nodes.push(
+        { ...extra, ...other, ...cpu },
+        { ...extra, ...other, ...mig, reason: "Cordoned" },
+      );
+    }),
+  );
+  assert.match(
+    text(page.summary.innerHTML),
+    /^Free GPUs 11 \/ 24 46% free Total nodes 8 .* 2 \/ 6 2 fully allocated$/,
+  );
+  assert.match(page.specs.textContent, /4 GPUs per node$/);
+  assert.match(page.row("mig"), /Slices not counted —$/);
+  assert.match(page.row("cpu"), /No devices 0 \/ 0$/);
+  assert.match(page.notice.textContent, /^1 node offers MIG slices[^\n]*$/);
+  assert.match(page.source.textContent, /6\/6 GPU nodes$/);
+  page.filters[2].onclick();
+  assert.equal(count(page.nodes.innerHTML, "data-node="), 2);
+});
+
+const silent = { devices: [], verified: false, telemetry: "No answer." };
+const lost = (seconds) =>
+  reading((_, node) => Object.assign(node("worker-05"), silent), seconds);
+
+test("a node says why its devices are missing", async () => {
+  const page = await dashboard(lost());
+  assert.match(page.notice.textContent, /could not be verified.*worker-05/);
+  page.toggle("worker-05");
+  assert.match(page.row("worker-05"), /No answer\./);
+  // The notice must not come and go in every refresh. That moves the rows below it.
+  for (const seconds of [60, 300]) {
+    const page = await dashboard(lost());
+    const notice = page.notice.textContent;
+    page.now += seconds * 1000;
+    await page.refresh(partial(1, undefined, seconds), NEVER);
+    assert.equal(page.notice.textContent, notice);
+  }
+});
+
+test("devices without a device plugin stay on the page during a refresh", async () => {
+  const none = { total: 0, free: 0, jobs: [], verified: false };
+  const change = (reason) => (_, node) => {
+    const n = Object.assign(node("worker-02"), { ...none, reason });
+    n.devices.forEach((d) => (d.state = "unknown"));
+  };
+  const page = await dashboard(reading(change("No allocatable GPUs")));
+  page.toggle("worker-02");
+  const before = page.row("worker-02");
+  assert.match(before, /No allocatable GPUs IDs unverified .* GPU 3/);
+  // Before DCGM answers, this node looks like one without GPUs.
+  await page.refresh(partial(1, undefined, 60, change("No GPUs")), NEVER);
+  const row = page.row("worker-02");
+  assert.equal(row.replace("Reading devices…", "IDs unverified"), before);
+});
+
+test("one mismatch while a job starts or ends is not news", async () => {
+  const page = await dashboard(reading());
+  await page.refresh(lost(60));
+  assert.equal(page.notice.textContent, "");
+  await page.refresh(lost(60)); // The server still had this reading.
+  assert.equal(page.notice.textContent, "");
+  await page.refresh(lost(120));
+  assert.match(page.notice.textContent, /could not be verified/);
+});
+
+test("a failed GPU is not blamed on DCGM", async () => {
+  const page = await dashboard(
+    reading((_, node) => {
+      const n = node("worker-01");
+      n.free = 3;
+      n.devices.forEach((d) => (d.state = "held"));
+    }),
+  );
+  assert.match(page.row("worker-01"), /1 of 4 not allocatable/);
+  assert.match(page.notice.textContent, /^Kubernetes cannot allocate[^\n]*$/);
+});
+
+test("a GPU in use without a pod is reported once it lasts", async () => {
+  const busy = (seconds, number) =>
+    reading((data, node) => {
+      node("worker-01").devices[2].util = 0.9;
+      if (number) data.partial = number;
+    }, seconds);
+  const page = await dashboard(busy(0, 1), busy(0, 2), busy(0));
+  page.now += 60_000;
+  await page.refresh(busy(0)); // Still the same sample
+  assert.equal(page.notice.textContent, "");
+  await page.refresh(busy(60));
+  assert.match(page.notice.textContent, /^GPU 2 on worker-01 is in use/);
+  await page.copy.onclick();
+  assert.equal(page.copied, "worker-02");
+  await page.refresh(reading(null, 120));
+  assert.equal(page.notice.textContent, "");
+  await page.refresh(busy(180));
+  await page.refresh(busy(11_000)); // Nobody looked for three hours.
+  assert.equal(page.notice.textContent, "");
+});
+
+test("a reading that was not saved says so, also during the next one", async () => {
+  const page = await dashboard(reading((data) => (data.unsaved = true)));
+  assert.match(page.notice.textContent, /not saved to the history file/);
+  await page.refresh(partial(1, undefined, 60), NEVER);
+  assert.match(page.notice.textContent, /not saved to the history file/);
+});
+
+test("only changed rows are replaced, and focus stays", async () => {
+  const page = await dashboard(reading());
+  page.toggle("worker-05");
+  assert.equal(page.focused, "worker-05");
+  assert.equal(page.replaced, 1);
+  await page.refresh(reading(null, 60));
+  assert.equal(page.replaced, 1);
+  const change = (_, node) => (node("worker-05").devices[0].used /= 2);
+  await page.refresh(reading(change, 120));
+  assert.equal(page.focused, "worker-05");
+  assert.equal(page.replaced, 3); // The node and its pod
+  await page.refresh(reading((data) => data.nodes.reverse(), 180));
+  assert.equal(page.focused, "worker-05");
+});
+
+test("a screen reader hears the result of a refresh it asked for", async () => {
+  const page = await dashboard(reading());
+  assert.ok(!page.said.textContent);
+  await page.refresh(reading(null, 60));
+  assert.match(page.said.textContent, /^Updated .*11 of 24 GPUs free\.$/);
+  page.timer.run();
+  await page.answer(reading(null, 120));
+  assert.equal(page.said.textContent, "");
+});

@@ -20,12 +20,21 @@ FIELDS = {
     "BOARD_POWER_WATTS": ("watts", 1),
     "POWER_USAGE": ("watts", 1),
     "NVLINK_THROUGHPUT_BYTES_PER_SECOND": ("nvlink", 1),
+    "NVLINK_THROUGHPUT_TOTAL": ("nvlink", 1e6),
+    "NVLINK_BANDWIDTH_TOTAL": ("nvlink", 1e6),
 }
-LABELS = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
+# Linear even on a long line with an open quote, which anyone's pod can send.
+READINGS = {name for name, _ in FIELDS.values()} - {"capacity"}  # What depends on the workload
+MEMORY = {"used", "freeBytes", "reserved", "capacity"}
+MODEL = re.compile(r"[\w .()/+-]{1,64}", re.ASCII)
+LABELS = re.compile(r'\b(\w+)="([^"\\]*(?:\\.[^"\\]*)*)"')
 
 
-def parse(raw, host):
+def parse(raw, *hosts):
+    """Return one reading per GPU. Samples that name a host outside `hosts` are skipped."""
     data = {}
+    whole = set()
+    known = {h.lower() for h in hosts}
     for line in raw.splitlines():
         if not line.startswith("DCGM_FI_DEV_"):
             continue
@@ -35,9 +44,9 @@ def parse(raw, host):
             continue
         body, _, values = part.rpartition("}")
         tags = {k.lower(): v for k, v in LABELS.findall(body)}
-        if tags.get("hostname") and tags["hostname"] != host:
+        if tags.get("hostname") and tags["hostname"].lower() not in known:
             continue
-        if not tags.get("gpu", "").isdigit():
+        if not re.fullmatch("[0-9]{1,3}", tags.get("gpu", "")):
             continue
         try:
             v = float(values.split()[0]) * field[1]
@@ -47,13 +56,24 @@ def parse(raw, host):
             continue
         idx = int(tags["gpu"])
         dev = data.setdefault(idx, dict(id=idx, pod=""))
-        if tags.get("gpu_i_id") or tags.get("gpu_i_profile"):
-            dev["conflict"] = True
+        # Anyone's pod can send this, so it has to look like a model. Spelled like the product label
+        if MODEL.fullmatch(tags.get("modelname", "")):
+            dev["model"] = tags["modelname"].replace(" ", "-")
+        mig = tags.get("gpu_i_id") or tags.get("gpu_i_profile")
+        if mig:
+            dev.update(conflict=True, mig=True)
         if tags.get("pod"):
             pod = tags.get("namespace", "") + "/" + tags["pod"]
             if dev["pod"] and dev["pod"] != pod:
                 dev["conflict"] = True
             dev.update(pod=pod, container=tags.get("container", ""))
+        if mig and field[0] in MEMORY:
+            continue  # This is one slice, and the exporter has no total.
+        # With KUBERNETES_VIRTUAL_GPUS the exporter adds a sample per pod, often with a zero.
+        if not tags.get("pod"):
+            whole.add((idx, field[0]))
+        elif (idx, field[0]) in whole:
+            continue
         dev[field[0]] = v
     for dev in data.values():
         if "capacity" not in dev and "used" in dev and "freeBytes" in dev:

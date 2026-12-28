@@ -53,10 +53,13 @@ class Metrics(unittest.TestCase):
 
     def test_unverified_sample_still_counts_reservations(self):
         self.data["time"] = "2026-01-01T10:00:00+00:00"
+        held = [dict(d) for d in self.node["devices"]]
         self.node["verified"] = False
+        for d in self.node["devices"]:
+            d.update(state="unknown", pod="")
         self.assertEqual(self.summarize()["dcgm"], {})
         self.data["time"] = "2026-01-01T10:03:00+00:00"
-        self.node["verified"] = True
+        self.node["devices"] = held  # This pod is certain although another one on the node is not.
         row = self.summarize()
         self.assertEqual(row["estimated_gpu_hours"], 0.1)
         self.assertEqual(row["dcgm"]["power_w"]["samples"], 2)

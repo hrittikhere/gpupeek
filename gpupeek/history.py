@@ -65,36 +65,50 @@ def add_device(stats, device):
         stats.setdefault("memory_used_pct", ReadingStats()).add(100 * used / capacity)
 
 
+def readings(db):
+    """Use one short query per row, so that a long report never keeps record() waiting."""
+    row = ("", -1)
+    query = """SELECT cluster,ts,payload FROM samples WHERE (cluster,ts)>(?,?)
+               ORDER BY cluster,ts LIMIT 1"""
+    while row := db.execute(query, row[:2]).fetchone():
+        yield row
+
+
 def report(path):
     """Estimate reserved GPU-hours between close readings with unchanged assignments."""
     if not path.is_file():
-        raise FileNotFoundError(path)
+        raise FileNotFoundError(f"No such file: {path}")
     totals = {}
+    skipped = {}
     metrics = {}
     previous = {}
     with closing(sqlite3.connect(path)) as db:
-        for cluster, ts, payload in db.execute(
-            "SELECT cluster,ts,payload FROM samples ORDER BY cluster,ts"
-        ):
-            previous_ts, old = previous.get(cluster, (ts, {}))
-            current = {}
+        for cluster, ts, payload in readings(db):
             for n in json.loads(payload)["nodes"]:
+                # Compare a node with its own last reading.
+                place = (cluster, n["name"])
+                if n.get("shared") or n["reason"] == "Shared / MIG":
+                    previous.pop(place, None)
+                    continue  # A slice is not a GPU.
+                previous_ts, old = previous.get(place, (ts, {}))
+                previous[place] = (ts, {j["pod"]: j for j in n["jobs"]})
+                elapsed = ts - previous_ts
                 keys = {}
                 for j in n["jobs"]:
                     key = (cluster, j["user"] or "Unknown", j["source"], j["pod"])
-                    current[(n["name"], key)] = j["count"]
                     totals.setdefault(key, 0)
+                    skipped.setdefault(key, 0)
+                    # A submitter can become known late, or from another source. Two of them from
+                    # the same source mean two pods with one name.
+                    was = old.get(j["pod"])
+                    if was and (was["user"] in ("", j["user"]) or was["source"] != j["source"]):
+                        hours = totals if elapsed <= 360 else skipped
+                        hours[key] += min(j["count"], was["count"]) * elapsed
                     keys[j["pod"]] = key
-                if n.get("verified"):
-                    for d in n.get("devices", []):
-                        key = keys.get(d.get("pod"))
-                        if key and d.get("state") == "allocated":
-                            add_device(metrics.setdefault(key, {}), d)
-            elapsed = ts - previous_ts
-            if 0 < elapsed <= 360:
-                for assignment, count in current.items():
-                    totals[assignment[1]] += min(count, old.get(assignment, 0)) * elapsed
-            previous[cluster] = (ts, current)
+                for d in n.get("devices", []):
+                    key = keys.get(d.get("pod"))
+                    if key and d.get("state") == "allocated":
+                        add_device(metrics.setdefault(key, {}), d)
     return [
         dict(
             cluster=k[0],
@@ -102,6 +116,7 @@ def report(path):
             source=k[2],
             pod=k[3],
             estimated_gpu_hours=round(v / 3600, 4),
+            skipped_gpu_hours=round(skipped[k] / 3600, 4),
             dcgm={name: stats.summary() for name, stats in metrics.get(k, {}).items()},
         )
         for k, v in sorted(totals.items())
