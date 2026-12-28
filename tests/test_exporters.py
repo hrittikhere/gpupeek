@@ -113,6 +113,10 @@ class Replies(unittest.TestCase):
 
     def test_many_silent_exporters_get_less_time(self):
         meta = {"namespace": "ml", "name": "dcgm-exporter-a"}
+        for limit, seconds in ((15, 4), (30, 7), (3, 3)):
+            with patch.object(cluster, "fetch", side_effect=TimeoutError) as fetch:
+                cluster.metrics("gate", ["worker"], meta, PORT, limit, ["pod"] * 13)
+            self.assertEqual(fetch.call_args.args[2], seconds)
         stalled = []
         with patch.object(cluster, "fetch", side_effect=TimeoutError) as fetch:
             for _ in range(20):

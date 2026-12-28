@@ -5,7 +5,7 @@ import time
 import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs
 
 from gpupeek import cluster, dcgm
@@ -337,6 +337,11 @@ class Scheduling(unittest.TestCase):
             self.assertEqual(
                 fetched, {pods + "a:9400/proxy/metrics": 15, pods + "b:9400/proxy/metrics": 3}
             )
+            for seconds, limit in ((10, 30), (7, 21), (1, 15), (40, 30)):  # A slow connection
+                clock = iter((100, 100 + seconds))
+                with patch.object(cluster, "time", Mock(monotonic=lambda: next(clock))):
+                    list(cluster.collect(opts))
+                self.assertEqual(sorted(fetched.values()), [3, limit])
             opts.no_metrics = True
             (data,) = cluster.collect(opts)
             self.assertFalse(data["nodes"][0]["verified"])

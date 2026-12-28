@@ -21,7 +21,7 @@ from . import dcgm
 from .identity import attribution, audit_index
 
 GPU = "nvidia.com/gpu"
-WAIT = 15  # Seconds for kubectl proxy to start, and for each exporter
+WAIT = 15  # Seconds for kubectl proxy to start, and for each exporter on a fast connection
 MAX_REPLY = 8 * 2**20
 READY = r"Starting to serve on .*?(\d*)\n"  # From kubectl proxy. The number is a loopback port.
 # Runs kubectl while GPUpeek holds the other end of a pipe. The system closes that however GPUpeek
@@ -192,7 +192,8 @@ def fetch(gate, path, timeout):
 def metrics(gate, hosts, meta, port, timeout, stalled):
     """Return the devices of one node, or a reason why there are none."""
     if len(stalled) > 12:
-        timeout = min(timeout, 4)  # So many failures have one cause. Do not wait 15 s for each.
+        # So many failures have one cause. Do not wait the full time for each.
+        timeout = min(timeout, max(4, timeout // 4))
     pod = f"{meta['name']}:{port}"
     # Some exporters use TLS, as in the CloudWatch add-on for EKS. They answer plain HTTP with 400.
     for target in (pod, "https:" + pod):
@@ -200,9 +201,12 @@ def metrics(gate, hosts, meta, port, timeout, stalled):
         try:
             status, text = fetch(gate, path, timeout)
         except TimeoutError:
-            if timeout == WAIT:
+            if timeout >= WAIT:
                 stalled.append(pod)
-            return [], f"No answer in {timeout} seconds. Can the control plane reach port {port}?"
+            return [], (
+                f"No answer in {timeout} seconds. The connection to the cluster can be slow, "
+                f"or the control plane cannot reach port {port}."
+            )
         except (OSError, http.client.HTTPException, ValueError):
             return [], "The exporter sent no complete answer."
         if status != 400:
@@ -218,6 +222,11 @@ def metrics(gate, hosts, meta, port, timeout, stalled):
     if "error trying to reach service" in text:
         return [], f"The control plane got no valid answer from port {port} of the exporter."
     return [], f"Reading the exporter failed with HTTP {status}."
+
+
+def patience(seconds):
+    """Return the time limit for an exporter, given how long the lists took on this connection."""
+    return min(30, max(WAIT, round(3 * seconds)))
 
 
 def stop_if_quitting(owner):
@@ -422,8 +431,10 @@ def collect(options):
     with cf.ThreadPoolExecutor(max_workers=2) as pool:
         # Finished pods hold nothing, and a cluster can keep thousands of them.
         live = {"fieldSelector": "status.phase!=Succeeded,status.phase!=Failed"}
+        started = time.monotonic()
         a, b = pool.submit(items, context, "nodes"), pool.submit(items, context, "pods", **live)
         nodes, pods = a.result(), b.result()
+        wait = patience(time.monotonic() - started)
         hosts = {n["metadata"]["name"]: host_names(n) for n in nodes}
         down = {n["metadata"]["name"] for n in nodes if blocked(n) == "Not ready"}
         now = dt.datetime.now(dt.timezone.utc)
@@ -440,7 +451,7 @@ def collect(options):
                 and exporter(p, namespace)
             ):
                 # A dead node keeps its exporter pod in phase Running, so do not wait long for it.
-                limit = 3 if host in down else WAIT
+                limit = 3 if host in down else wait
                 exports[host] = (hosts[host], m, options.exporter_port, limit)
             count = demand(s)
             if count and host:
