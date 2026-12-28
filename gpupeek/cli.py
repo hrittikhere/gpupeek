@@ -28,6 +28,14 @@ def main():
         sys.exit(130)
 
 
+def log_in(context, timeout):
+    """Make the cheapest request that needs a login. Even one node can take seconds."""
+    try:
+        cluster.read(context, "/version", timeout=timeout)
+    except subprocess.CalledProcessError:  # Some accounts cannot read the version.
+        cluster.read(context, "/api/v1/nodes?limit=1", timeout=timeout)
+
+
 def run():
     parser = argparse.ArgumentParser(
         prog="gpupeek", description="Inspect Kubernetes GPU availability on localhost."
@@ -105,7 +113,7 @@ def run():
             # A login helper can ask the user something here, before reads run side by side. That
             # takes time. A scheduled run has nobody to ask.
             person = not options.once or (sys.stdin and sys.stdin.isatty())
-            cluster.read(options.context, "/api/v1/nodes?limit=1", timeout=300 if person else 45)
+            log_in(options.context, 300 if person else 45)
         except FileNotFoundError:
             sys.exit("GPUpeek needs kubectl, and it is not on your PATH. Try --demo without it.")
         except (OSError, subprocess.SubprocessError) as exc:

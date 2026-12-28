@@ -79,6 +79,17 @@ class CommandLine(unittest.TestCase):
             self.assertEqual((code, out, err), (130, "", ""))
             self.assertEqual(read.call_args.kwargs, {"timeout": seconds})
 
+    def test_login_check_is_cheap(self):
+        denied = subprocess.CalledProcessError(1, "kubectl")
+        version, nodes = "/version", "/api/v1/nodes?limit=1"
+        for answers, paths in ((["{}"], [version]), ([denied, "{}"], [version, nodes])):
+            with patch.object(cluster, "read", side_effect=answers) as read:
+                cli.log_in("lab", 45)
+            self.assertEqual([call.args[1] for call in read.call_args_list], paths)
+        with patch.object(cluster, "read", side_effect=[denied, denied]):
+            code, _, _ = self.run_cli("--context", "lab", "--once")
+        self.assertIn("cannot read this cluster", code)
+
     def test_failed_history_write_keeps_the_reading(self):
         args = "--demo", "--history", self.folder / "db"
         full = patch.object(history, "record", side_effect=sqlite3.OperationalError("disk is full"))
