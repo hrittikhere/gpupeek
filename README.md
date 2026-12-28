@@ -34,6 +34,29 @@ On **worker-06**, the same pod holds GPUs 0 and 1. GPU 1 draws more power even t
 
 <img src="docs/images/gpu-pair.png" width="475" alt="Compact GPU cards for inference-blue showing 119.0 and 119.6 GiB used, 12% and 8% utilization, 32 and 36 degrees Celsius, 300 and 465 watts, and 14.2 and 19.6 GB/s of NVLink traffic">
 
+### See free counts before the metrics arrive
+
+Free counts appear as soon as Kubernetes lists the nodes and pods. Device details follow as each exporter answers, so one slow or dead exporter doesn't hold up the page.
+
+### Know when a number is uncertain
+
+GPUpeek withholds what it cannot verify and gives the reason when you expand the node. It also points out:
+
+- GPUs that Kubernetes cannot allocate, for example after a hardware failure
+- GPUs in use although no pod holds them
+- nodes that offer MIG slices or time-sliced GPUs, which it leaves out of the totals
+- the tolerations a pod needs to run on a tainted node
+
+See [how availability works](#how-availability-works) for the exact rules.
+
+### Find out who submitted a workload
+
+GPUpeek shows a name from pod labels, annotations or an exported Kubernetes audit log, and always [names the source](#who-submitted-the-workload).
+
+### Read a cluster safely
+
+GPUpeek only reads from the cluster, and its page is available only on your computer. It doesn't trust exporter pods: it never follows their redirects, which could otherwise [send your login token elsewhere](#access-requirements).
+
 ### Review usage over time
 
 Optionally save snapshots to SQLite and [report per-pod averages, peaks and estimated GPU-hours](#record-usage-locally). The [metric reference](#metric-reference) explains every stored field, its source and how the dashboard calculates each value.
@@ -229,7 +252,7 @@ gpupeek --context research --once --history usage.sqlite > /dev/null
 
 The web server listens on IPv4 loopback only. Anyone with access to that local port can read the dashboard. To open it from another machine, start GPUpeek with `--no-browser` and forward the port, for example with `ssh -L 8794:127.0.0.1:8794 server`. Treat cluster names, snapshots, audit files and history databases as private. Keep them out of source control. The screenshots in this README come from `--demo`.
 
-If a refresh fails, the page marks its last reading as stale, and the terminal shows the message from `kubectl`. If only device metrics are missing, expand a node to see why. When `kubectl proxy` cannot start, GPUpeek prints the reason. If your `kubectl` has a temporary folder of its own, set `TMPDIR` to a folder that both can use.
+If a refresh fails, the page marks its last reading as stale, and the terminal shows the message from `kubectl`. If only device metrics are missing, expand a node to see why. Each exporter has 15 to 30 seconds to answer, depending on how long the node and pod lists took. Nodes that are not ready get 3 seconds. When `kubectl proxy` cannot start, GPUpeek prints the reason. If your `kubectl` has a temporary folder of its own, set `TMPDIR` to a folder that both can use.
 
 ## Development
 
