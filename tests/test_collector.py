@@ -105,13 +105,6 @@ class Scheduling(unittest.TestCase):
             ("DCGM sees slices", {}, {GPU: "14"}, [slice_, slice_], True),
             ("two whole, two split", {}, {GPU: "2", **mig}, [{}, {}, slice_, slice_], False),
             ("one of four missing in DCGM", {}, {GPU: "4", **mig}, [{}] * 3 + [slice_], False),
-            ("time-sliced next to split", {}, {GPU: "16", **mig}, [{}] * 4 + [slice_] * 4, True),
-            ("could be time-sliced", {}, {GPU: "2", **mig}, [{}, slice_, slice_], True),
-            ("DCGM sees fewer GPUs", {}, {GPU: "8"}, [{}, {}], True),
-            ("one failed GPU of eight", {}, {GPU: "28"}, [{}] * 8, True),
-            ("one of eight missing in DCGM", {}, {GPU: "32"}, [{}] * 7, True),
-            ("label knows better", {GPU + ".count": "8"}, {GPU: "80"}, [{}] * 8, True),
-            ("two models, label counts one", {GPU + ".count": "4"}, {GPU: "6"}, [{}] * 6, False),
             ("incomplete exporter", {GPU + ".count": "8"}, {GPU: "8"}, [{}, {}], False),
             ("one GPU missing in DCGM", {}, {GPU: "8"}, [{}] * 7, False),
         ):
@@ -128,6 +121,36 @@ class Scheduling(unittest.TestCase):
             n["spec"] = {"unschedulable": True}  # Its slices still are not whole GPUs.
             row = inventory(n, [], devices)
             self.assertEqual((row["reason"], row["shared"]), ("Cordoned", shared), name)
+
+    def test_count_discrepancy_outlives_exporter_failure(self):
+        n = node()
+        n["metadata"]["labels"] = {GPU + ".count": "4"}
+        n["status"].update(capacity={GPU: "32"}, allocatable={GPU: "32"})
+        for count, note in ((0, ""), (4, ""), (0, "No answer."), (4, ""), (32, "")):
+            with self.subTest(count=count, note=note):
+                devices = [{"id": i, "pod": ""} for i in range(count)]
+                row = inventory(n, [], devices, note=note)
+                self.assertEqual((row["free"], row["total"], row["physical"]), (0, 32, 4))
+                self.assertEqual((row["allocatable"], row["capacity"]), (32, 32))
+                self.assertEqual(row["reason"], "GPU count discrepancy")
+                self.assertIn("The GPU count label reports 4", row["telemetry"])
+                self.assertIn(note, row["telemetry"])
+                self.assertTrue(row["uncertain"])
+                self.assertFalse(row["shared"])
+                self.assertFalse(row["verified"])
+        n["metadata"]["labels"][GPU + ".sharing-strategy"] = "time-slicing"
+        row = inventory(n, [], [])
+        self.assertTrue(row["uncertain"])
+        self.assertTrue(row["shared"])
+
+    def test_dcgm_only_count_discrepancy_is_not_sharing_evidence(self):
+        n = node()
+        n["status"]["allocatable"] = {GPU: "32", "nvidia.com/mig-1g.10gb": "4"}
+        devices = [{"id": i, "pod": "", "mig": i >= 4} for i in range(8)]
+        row = inventory(n, [], devices)
+        self.assertTrue(row["uncertain"])
+        self.assertIn("DCGM reports 4 whole GPUs", row["telemetry"])
+        self.assertEqual((row["free"], row["shared"], row["verified"]), (0, False, False))
 
     def test_mixed_node_counts_its_whole_gpus(self):
         """Feature discovery counts split GPUs too, so its label is no sign of a failed GPU."""
@@ -202,17 +225,38 @@ class Scheduling(unittest.TestCase):
 
     def test_new_pod_does_not_inherit_a_reading(self):
         now = dt.datetime.fromisoformat("2026-01-01T10:01:00+00:00")
-        for start, recent in ((None, True), ("10:00:30Z", True), ("10:00:00Z", False)):
+        for start, recent in (
+            (None, True),
+            ("10:00", True),
+            ("unknown", True),
+            ("10:00:30Z", True),
+            ("10:00:00Z", False),
+            ("11:00:00+01:00", False),
+        ):
             status = {"startTime": "2026-01-01T" + start} if start else {}
             self.assertEqual(cluster.just_started({"status": status}, now), recent)
             reading = {"used": 70 * 2**30, "util": 0, "watts": 600, "capacity": 80 * 2**30}
             job = {"pod": "ml/new", "count": 2, "recent": recent}
             devices = [{"id": i, "pod": "ml/new", **reading} for i in range(2)]
             row = inventory(node(), [job], devices)
-            self.assertTrue(row["verified"])
+            self.assertEqual(row["verified"], not recent)
+            self.assertEqual(row["provisional"], recent)
             for d in row["devices"]:
                 self.assertEqual(("used" in d, "watts" in d, d["idle"]), (not recent,) * 3)
                 self.assertIn("capacity", d)
+
+    def test_recent_replacement_has_no_confirmed_free_index(self):
+        job = {"pod": "ml/train", "count": 1, "uid": "replacement", "recent": True}
+        for index in (0, 1):
+            devices = [{"id": i, "pod": job["pod"] if i == index else ""} for i in range(2)]
+            row = inventory(node(), [job], devices)
+            self.assertEqual((row["allocated"], row["free"]), (1, 1))
+            self.assertFalse(row["verified"])
+            self.assertTrue(row["provisional"])
+            self.assertIn("provisional", row["telemetry"])
+            self.assertEqual(
+                [(d["state"], d["pod"]) for d in row["devices"]], [("unknown", "")] * 2
+            )
 
     def test_reason_for_missing_device_details(self):
         job = [{"pod": "ml/train", "count": 1}]
@@ -255,7 +299,12 @@ class Scheduling(unittest.TestCase):
 
     def test_collect_over_mock_api(self):
         pod = {
-            "metadata": {"namespace": "ml", "name": "train", "labels": {"username": "sam"}},
+            "metadata": {
+                "namespace": "ml",
+                "name": "train",
+                "uid": "train-uid",
+                "labels": {"username": "sam"},
+            },
             "spec": {"containers": [container(1)], "nodeName": "worker"},
             "status": {"startTime": "2026-01-01T10:00:00Z"},
         }
@@ -331,6 +380,10 @@ class Scheduling(unittest.TestCase):
             self.assertTrue(data["nodes"][0]["verified"])
             self.assertEqual(data["nodes"][0]["jobs"][0]["user"], "sam")
             self.assertEqual(data["nodes"][0]["jobs"][0]["started"], "2026-01-01T10:00:00Z")
+            self.assertEqual(data["nodes"][0]["jobs"][0]["uid"], "train-uid")
+            self.assertEqual(
+                data["identity"], {"audit": "Audit log not configured", "keys": ["username"]}
+            )
             # kubectl get --raw follows redirects, so it must read nothing but the lists.
             self.assertEqual(sorted(listed), ["/api/v1/nodes", "/api/v1/pods"])
             pods = "/api/v1/namespaces/observability/pods/nvidia-dcgm-exporter-"

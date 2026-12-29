@@ -15,9 +15,9 @@ from gpupeek import demo, history, server
 
 
 class Local(unittest.TestCase):
-    def serve(self, fetch):
+    def serve(self, fetch, timeline=None):
         """Return a function that sends a request to a dashboard with these readings."""
-        httpd = server.create_server(0, fetch)
+        httpd = server.create_server(0, fetch, timeline)
         self.addCleanup(httpd.server_close)
         thread = threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True)
         thread.start()
@@ -43,7 +43,7 @@ class Local(unittest.TestCase):
 
     def test_assets_and_loopback(self):
         get = self.serve(lambda: [demo.example()])
-        for path in ("/", "/app.js", "/style.css"):
+        for path in ("/", "/app.js", "/style.css", "/history.js", "/history.css"):
             self.assertEqual(get(path)[0], 200)
         for host, code in (
             ("external.example", 403),
@@ -156,6 +156,7 @@ class Local(unittest.TestCase):
             path = Path(tmp) / "db"
             data = demo.example()
             job = next(j for n in data["nodes"] for j in n["jobs"] if j["pod"] == "lab/notebook")
+            job.pop("uid", None)  # Legacy snapshots predate pod UID tracking.
             for minute, user in (("00", "maya"), ("05", "sam"), ("30", "kim")):
                 data["time"] = "2026-01-01T10:" + minute + ":00+00:00"
                 job["user"] = user
@@ -197,3 +198,44 @@ class Local(unittest.TestCase):
                 with patch.object(sqlite3, "connect", partial(sqlite3.connect, timeout=0)):
                     history.record(path, data)
                 self.assertEqual(len(list(rows)), 2)
+
+    def test_history_is_local_and_scoped_by_server(self):
+        path = "/history?minutes=15"
+        self.assertEqual(json.loads(self.serve(list)(path)[1]), {"enabled": False})
+        timeline = Mock(return_value={"series": []})
+        get = self.serve(list, timeline)
+        for suffix in ("&cluster=other", "0", "&path=private"):
+            self.assertEqual(get(path + suffix)[0], 404)
+        self.assertEqual(get(path, {"Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertEqual(get(path, {"Host": "outside.test"})[0], 403)
+        timeline.assert_not_called()
+        for minutes in (15, 60, 1440):
+            self.assertEqual(get("/history?minutes=" + str(minutes))[0], 200)
+            timeline.assert_called_with(minutes)
+        timeline.side_effect = ValueError("private path")
+        with redirect_stderr(io.StringIO()):
+            code, response = get(path)
+        self.assertEqual(code, 503)
+        self.assertNotIn(b"private", response)
+
+    def test_sampler_populates_cache_without_a_browser(self):
+        collected = threading.Event()
+
+        def fetch():
+            collected.set()
+            yield {"nodes": []}
+
+        read = Mock(side_effect=fetch)
+        with server.create_server(0, read) as httpd:
+            httpd.start_sampler()
+            self.assertTrue(collected.wait(5))
+            self.assertEqual(httpd.cache.read(), (200, b'{"nodes": []}'))
+            read.assert_called_once()
+        self.assertTrue(httpd.stop_sampling.is_set())
+
+    def test_simulated_dashboard(self):
+        now = 1760000000
+        data = history.summarize(demo.timeline(60, now), 60, now)
+        self.assertEqual(data["series"][-1]["free"], 11)
+        self.assertEqual({row["pod"] for row in data["idle"] if row["sustained"]}, {"lab/notebook"})
+        self.assertGreater(sum(u["idleHours"] for u in data["users"]), 0)

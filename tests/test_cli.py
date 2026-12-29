@@ -107,11 +107,20 @@ class CommandLine(unittest.TestCase):
             self.assertTrue(reading["unsaved"])
 
     def test_missing_folder_or_file_is_named(self):
-        for option in ("--history", "--audit-log"):
-            path = self.folder / "typo" / "file"
-            code, out, err = self.run_cli("--demo", "--once", option, path)
-            self.assertEqual((code, out), (2, ""))
-            self.assertIn(str(path.parent), err)
+        path = self.folder / "typo" / "file"
+        code, out, err = self.run_cli("--demo", "--once", "--history", path)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn(str(path.parent), err)
+        code, out, err = self.run_cli("--demo", "--once", "--audit-log", path)
+        self.assertEqual(code, 0)
+        self.assertIn(str(path), err)
+        self.assertTrue(json.loads(out)["demo"])
+
+    def test_retention_requires_a_history_file_and_positive_days(self):
+        for args in ([], ["--history", self.folder / "db", "--retention-days", 0]):
+            code, _, err = self.run_cli("--demo", "--once", "--retention-days", 7, *args)
+            self.assertEqual(code, 2)
+            self.assertIn("--retention-days", err)
 
     def test_browser_in_the_foreground(self):
         """w3m and lynx run in the terminal until the user quits, and need the page meanwhile."""

@@ -1,8 +1,12 @@
 """Deterministic, fictional workloads for screenshots and offline evaluation."""
 
 import datetime as dt
+import math
 
 from .cluster import GPU, inventory
+from .identity import DEFAULT_KEYS
+
+CLUSTER = "Demo · research-lab"
 
 
 def example():
@@ -34,6 +38,7 @@ def example():
             jobs.append(
                 dict(
                     pod=pod,
+                    uid="demo-" + name,
                     user=user,
                     source=source,
                     count=len(memory),
@@ -80,9 +85,46 @@ def example():
             )
         nodes.append(inventory(node, jobs, devices))
     return dict(
-        cluster="Demo · research-lab",
+        cluster=CLUSTER,
+        identity={"audit": "Fictional audit events", "keys": list(DEFAULT_KEYS)},
         demo=True,
         time=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         waiting=0,
         nodes=sorted(nodes, key=lambda n: (-n["free"], n["name"])),
     )
+
+
+def timeline(minutes, now):
+    """Simulate a changing batch workload and a gap. Never write these rows to SQLite."""
+    for age in range(minutes + 20, -1, -1):
+        if 28 <= age <= 31:
+            continue
+        row = example()
+        ts = now - age * 60
+        row["time"] = dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat()
+        for node in row["nodes"]:
+            for job in node["jobs"]:
+                hours = {"vision": 36, "lab": 28, "speech": 25, "serving": 48}
+                age_hours = hours[job["pod"].split("/")[0]]
+                job["started"] = dt.datetime.fromtimestamp(
+                    now - age_hours * 3600, dt.timezone.utc
+                ).isoformat()
+            for device in node["devices"]:
+                if not device["util"] or not age:
+                    continue
+                phase = age / 2 + device["id"] / 2
+                load = 0.79 + 0.15 * math.cos(phase) + 0.06 * math.sin(age * 5)
+                for field in ("used", "watts"):
+                    device[field] = round(device[field] * load)
+                device["util"] *= load
+            if node["name"] != "worker-01" or not 4 <= age % 16 <= 12:
+                continue
+            batch = f"encode-{age // 16:02d}"
+            pod = "speech/" + batch
+            node.update(free=0, allocated=4)
+            node["jobs"].append(
+                dict(pod=pod, uid="demo-" + batch, user="sam", source="Pod label", count=4)
+            )
+            for device in node["devices"]:
+                device.update(pod=pod, state="allocated", used=156 * 2**30, watts=655, util=0.76)
+        yield ts, row

@@ -6,6 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/history.css" />
   </head>
   <body>
     <header>
@@ -40,6 +41,55 @@
         hidden
         aria-label="Cluster totals"
       ></section>
+      <div id="history" hidden></div>
+      <section
+        class="panel finder"
+        id="finder"
+        hidden
+        aria-labelledby="finderTitle"
+      >
+        <div class="tools">
+          <h2 id="finderTitle">Find nodes for a GPU job</h2>
+        </div>
+        <p class="finderNote">
+          Checks GPU capacity only. CPU, memory, quotas and placement rules
+          still apply.
+        </p>
+        <div class="finderInputs">
+          <label for="minGpus"
+            >Free GPUs per node
+            <input id="minGpus" type="number" min="1" step="1" value="1" />
+          </label>
+          <label for="nodeCount"
+            >Nodes needed
+            <input id="nodeCount" type="number" min="1" step="1" value="1" />
+          </label>
+          <label for="gpuModel"
+            >GPU model
+            <select id="gpuModel">
+              <option value="">All models</option>
+            </select>
+          </label>
+          <label for="evidence"
+            >Capacity source
+            <select id="evidence">
+              <option value="verified">DCGM verified</option>
+              <option value="scheduler">Scheduler only</option>
+            </select>
+          </label>
+        </div>
+        <div class="finderResult">
+          <p id="matchSummary" role="status"></p>
+          <button id="copyMatches" disabled></button>
+        </div>
+        <p class="finderNote" id="matchNote"></p>
+        <ul
+          class="matches"
+          id="matches"
+          aria-label="Matching GPU nodes"
+          hidden
+        ></ul>
+      </section>
       <section class="panel workloads" hidden aria-label="GPU workloads">
         <div class="tools">
           <h2>GPU workloads <span id="jobTotal"></span></h2>
@@ -55,6 +105,12 @@
           <div id="jobRows"></div>
         </div>
         <p id="jobNote"></p>
+        <details class="identity" id="identity" hidden>
+          <summary>Submitter diagnostics</summary>
+          <p id="identityCounts"></p>
+          <p id="identityAudit"></p>
+          <p id="identityKeys"></p>
+        </details>
       </section>
       <section class="panel" id="inventory" hidden>
         <div class="tools">
@@ -82,13 +138,17 @@
               ><i class="held"></i>Unavailable / unknown</span
             >
           </div>
-          <button id="copy"></button>
+          <div class="copyActions">
+            <button id="copy"></button>
+            <button id="copyScheduler"></button>
+          </div>
         </div>
       </section>
       <footer hidden>
         <span class="flex note" id="definition"></span><span id="source"></span>
       </footer>
     </main>
+    <script src="/history.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

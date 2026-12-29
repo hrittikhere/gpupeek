@@ -22,7 +22,8 @@ body {
   font-variant-numeric: tabular-nums;
 }
 button,
-select {
+select,
+input {
   font: inherit;
   color: inherit;
   cursor: pointer;
@@ -49,7 +50,8 @@ button[aria-disabled] {
   cursor: default;
 }
 button:focus-visible,
-select:focus-visible {
+select:focus-visible,
+input:focus-visible {
   outline: 3px solid #2878b5;
   outline-offset: 2px;
 }
@@ -442,7 +444,13 @@ h2 {
   width: 10px;
   height: 10px;
 }
-#copy {
+.copyActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 8px;
+}
+.copyActions button {
   border: 0;
   min-height: 30px;
   padding: 5px 7px;
@@ -758,6 +766,118 @@ td:last-child {
 .workloads {
   margin-bottom: 20px;
   overflow: hidden;
+}
+.finder {
+  margin-bottom: 20px;
+  padding: 18px 24px;
+}
+.finder .tools {
+  padding: 0;
+  margin-bottom: 6px;
+}
+.finderNote {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.finderInputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.finderInputs label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 550;
+}
+.finderInputs input,
+.finderInputs select {
+  width: 100%;
+  min-width: 0;
+  color: var(--ink);
+}
+.finderInputs input {
+  cursor: text;
+}
+.finderResult {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 12px;
+  margin-bottom: 6px;
+  border-top: 1px solid var(--line);
+}
+#matchSummary {
+  margin: 0;
+  font-weight: 600;
+}
+.matches {
+  list-style: none;
+  padding: 0 8px 0 0;
+  margin: 12px 0 0;
+  max-height: 15rem;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.matches li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+}
+.matches code {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.matches small {
+  color: #815516;
+  overflow-wrap: anywhere;
+}
+.identity {
+  padding: 12px 24px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.identity summary {
+  cursor: pointer;
+  color: var(--ink);
+}
+.identity p {
+  margin: 6px 0 0;
+}
+.metricAge {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+}
+@media (max-width: 670px) {
+  .finder {
+    padding: 16px;
+  }
+  .finderInputs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .finderInputs input,
+  .finderInputs select {
+    font-size: 16px;
+  }
+  .identity {
+    padding-inline: 16px;
+  }
+  .copyActions {
+    justify-content: flex-start;
+  }
 }
 .workloads .tools {
   padding-block: 15px;

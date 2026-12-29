@@ -14,6 +14,8 @@ from .cluster import reason
 
 PUBLIC = {
     "/": ("index.html", "text/html"),
+    "/history.js": ("history.js", "text/javascript"),
+    "/history.css": ("history.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
@@ -69,8 +71,27 @@ class Server(ThreadingHTTPServer):
         TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address
 
+    def start_sampler(self, interval=60):
+        """Use the same cache as the browser, even when no page is open."""
+        self.stop_sampling = threading.Event()
 
-def create_server(port, fetch):
+        def sample():
+            while not self.stop_sampling.is_set():
+                started = time.monotonic()
+                self.cache.read()
+                # Slow reads must never queue a backlog or spin on the eight-second cache.
+                if self.stop_sampling.wait(max(10, started + interval - time.monotonic())):
+                    return
+
+        threading.Thread(target=sample, daemon=True, name="gpupeek-sampler").start()
+
+    def server_close(self):
+        if hasattr(self, "stop_sampling"):
+            self.stop_sampling.set()
+        super().server_close()
+
+
+def create_server(port, fetch, timeline=None):
     cache = Cache(fetch)
 
     class Handler(BaseHTTPRequestHandler):
@@ -85,6 +106,14 @@ def create_server(port, fetch):
             if self.path in PUBLIC:
                 filename, mime = PUBLIC[self.path]
                 code, body = 200, (ASSETS / filename).read_bytes()
+            elif window := re.fullmatch(r"/history\?minutes=(15|60|1440)", self.path):
+                mime = "application/json"
+                try:
+                    data = timeline(int(window[1])) if timeline else {"enabled": False}
+                    code, body = 200, json.dumps(data, allow_nan=False).encode()
+                except Exception as exc:
+                    code, body = 503, b'{"error":"History unavailable"}'
+                    print(f"History unavailable. {reason(exc)}", file=sys.stderr)
             elif asked := re.fullmatch(r"/status(?:\?seen=(\d{1,9}))?", self.path):
                 mime = "application/json"
                 code, body = cache.read(asked[1] and int(asked[1]))
@@ -110,4 +139,6 @@ def create_server(port, fetch):
         def log_message(self, *args):
             pass
 
-    return Server(("127.0.0.1", port), Handler)
+    server = Server(("127.0.0.1", port), Handler)
+    server.cache = cache
+    return server

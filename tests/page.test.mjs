@@ -80,6 +80,10 @@ async function dashboard(...replies) {
   // Only ids present in index.html resolve, so a renamed id fails here as in a browser.
   for (const [, id] of asset("index.html").matchAll(/\bid="(\w+)"/g))
     page[id] = element(page);
+  page.minGpus.value = page.nodeCount.value = "1";
+  page.gpuModel.value = "";
+  page.evidence.value = "verified";
+  page.historyRequests = [];
   page.filters = ["all", "free", "full"].map((filter) => ({
     dataset: { filter },
     setAttribute() {},
@@ -138,6 +142,7 @@ async function dashboard(...replies) {
     },
     setInterval: (tick) => (page.tick = tick),
     setTimeout: (run, wait) => (page.timer = { run, wait }),
+    window: { renderHistory: (cluster) => page.historyRequests.push(cluster) },
   });
   await settle();
   return page;
@@ -264,8 +269,13 @@ test("counts appear before slow exporters have answered", async () => {
   assert.match(page.sync.innerHTML, /reading devices/);
   assert.match(page.row("worker-01"), /GPU 3/);
   assert.match(page.row("worker-06"), /Reading devices/);
-  assert.match(text(page.jobRows.innerHTML), /serving 2 requested · reading/);
+  assert.match(
+    text(page.jobRows.innerHTML),
+    /serving Service account · runner 2 requested · reading/,
+  );
   assert.equal(page.notice.textContent, "");
+  assert.match(page.source.textContent, /5\/6 GPU nodes$/);
+  assert.deepEqual(page.historyRequests, []);
 });
 
 test("devices stay in place while they are read again", async () => {
@@ -274,13 +284,17 @@ test("devices stay in place while they are read again", async () => {
   for (const [change, kept] of [
     [() => {}, true],
     [(job) => (job.pod = "serving/inference-green"), false],
+    [(job) => (job.uid = "different-pod"), false],
     [(job) => (job.started = "2026-01-01T00:00:00Z"), false], // Replaced under the same name
   ]) {
     const page = await dashboard(reading());
     page.now += 60_000;
     await page.refresh(other(change), NEVER);
-    assert.match(page.row("worker-05"), /GPU 3/);
-    assert.match(page.row("worker-06"), kept ? /GPU 3/ : /Reading devices/);
+    assert.match(page.row("worker-05"), /Cached · 1 min ago/);
+    assert.match(
+      page.row("worker-06"),
+      kept ? /Cached · 1 min ago/ : /Reading devices/,
+    );
   }
   const ended = await dashboard(reading());
   const without = partial(1, undefined, 60, (_, node) =>
@@ -289,18 +303,23 @@ test("devices stay in place while they are read again", async () => {
   await ended.refresh(without, NEVER);
   assert.match(ended.row("worker-06"), /Reading devices… 4 \/ 4$/);
   const page = await dashboard(reading());
-  page.now += 200_000; // Too old by now
+  page.now += 200_000;
   await page.refresh(partial(1, undefined, 200), NEVER);
-  assert.match(page.row("worker-06"), /Reading devices/);
+  assert.match(page.row("worker-06"), /Cached · 3 min ago/);
 });
 
-test("an exporter that fails does not bring back its last devices", async () => {
+test("an exporter that fails shows dated metrics without verified capacity", async () => {
   const page = await dashboard(reading());
+  page.now += 60_000;
   const failed = partial(2, ["worker-01"], 60, (_, node) =>
     Object.assign(node("worker-01"), { pending: false, telemetry: "Failed." }),
   );
   await page.refresh(partial(1, undefined, 60), failed, NEVER);
-  assert.match(page.row("worker-01"), /IDs unverified/);
+  assert.match(page.row("worker-01"), /Cached · 1 min ago/);
+  page.toggle("worker-01");
+  assert.match(page.row("worker-01"), /Failed\..*GPU 3 Unverified/);
+  await page.copy.onclick();
+  assert.equal(page.copied, "worker-02");
 });
 
 test("another cluster gets nothing from the last one", async () => {
@@ -327,7 +346,7 @@ test("slices that only DCGM shows never count as free GPUs", async () => {
     page.toggle("worker-02");
     assert.equal(count(page.nodes.innerHTML, "<table>"), 1);
     await page.refresh(counts, NEVER);
-    assert.equal(count(page.nodes.innerHTML, "<table>"), later < 180 ? 1 : 0);
+    assert.equal(count(page.nodes.innerHTML, "<table>"), 0);
     page.toggle("worker-02");
     assert.match(page.row("worker-02"), /Shared \/ MIG .* —$/);
     assert.match(text(page.summary.innerHTML), /^Free GPUs 7 \/ 20/);
@@ -419,8 +438,10 @@ test("devices without a device plugin stay on the page during a refresh", async 
   assert.match(before, /No allocatable GPUs IDs unverified .* GPU 3/);
   // Before DCGM answers, this node looks like one without GPUs.
   await page.refresh(partial(1, undefined, 60, change("No GPUs")), NEVER);
-  const row = page.row("worker-02");
-  assert.equal(row.replace("Reading devices…", "IDs unverified"), before);
+  assert.match(
+    page.row("worker-02"),
+    /Cached .*0 \/ 0.*Device readings are from an earlier sample.*GPU 3/,
+  );
 });
 
 test("one mismatch while a job starts or ends is not news", async () => {
@@ -456,7 +477,10 @@ test("a GPU in use without a pod is reported once it lasts", async () => {
   await page.refresh(busy(0)); // Still the same sample
   assert.equal(page.notice.textContent, "");
   await page.refresh(busy(60));
-  assert.match(page.notice.textContent, /^GPU 2 on worker-01 is in use/);
+  assert.match(
+    page.notice.textContent,
+    /^GPU 2 on worker-01 is flagged for activity/,
+  );
   await page.copy.onclick();
   assert.equal(page.copied, "worker-02");
   await page.refresh(reading(null, 120));
@@ -464,6 +488,166 @@ test("a GPU in use without a pod is reported once it lasts", async () => {
   await page.refresh(busy(180));
   await page.refresh(busy(11_000)); // Nobody looked for three hours.
   assert.equal(page.notice.textContent, "");
+});
+
+test("an outage and a partial refresh preserve warnings and exclude cached verifications", async () => {
+  const active = (seconds) =>
+    reading((_, node) => {
+      node("worker-01").devices[2].util = 0.9;
+    }, seconds);
+  const page = await dashboard(active(0));
+  page.now += 60_000;
+  await page.refresh(active(60));
+  assert.match(page.notice.textContent, /GPU 2 on worker-01/);
+  page.now += 60_000;
+  const failed = partial(2, ["worker-01", "worker-05"], 120, (_, node) => {
+    Object.assign(node("worker-01"), {
+      pending: false,
+      telemetry: "Exporter unavailable.",
+    });
+  });
+  await page.refresh(partial(1, undefined, 120), failed);
+  assert.match(page.source.textContent, /4\/6 GPU nodes$/);
+  assert.match(page.notice.textContent, /GPU 2 on worker-01/);
+  await page.copy.onclick();
+  assert.equal(page.copied, "worker-02");
+  await page.copyScheduler.onclick();
+  assert.equal(page.copied, "worker-02");
+  await page.refresh(reading((data) => (data.cluster = "other"), 180));
+  assert.doesNotMatch(page.notice.textContent, /GPU 2/);
+  await page.copy.onclick();
+  assert.equal(page.copied, "worker-01\nworker-02");
+  await page.refresh(reading(null, 240));
+  assert.doesNotMatch(page.notice.textContent, /GPU 2/);
+  assert.equal(page.historyRequests.length, 4);
+});
+
+test("whole-GPU totals withhold uncertain node units through an exporter outage", async () => {
+  const uncertain = (seconds, devices = true) =>
+    reading((_, node) => {
+      const n = node("worker-01");
+      Object.assign(n, {
+        uncertain: true,
+        reason: "GPU unit count mismatch",
+        total: 32,
+        allocatable: 32,
+        capacity: 32,
+        physical: 4,
+        free: 0,
+        verified: false,
+      });
+      if (!devices) n.devices = [];
+    }, seconds);
+  const page = await dashboard(uncertain(0, false));
+  page.toggle("worker-01");
+  for (const [seconds, devices] of [
+    [0, false],
+    [60, true],
+    [120, false],
+    [180, true],
+  ]) {
+    if (seconds) await page.refresh(uncertain(seconds, devices));
+    assert.match(text(page.summary.innerHTML), /^Free GPUs 7 \/ 20/);
+    assert.match(
+      page.row("worker-01"),
+      /Whole GPUs not counted.*32 allocatable GPU units of 32 capacity units for 4 GPUs/,
+    );
+    await page.copyScheduler.onclick();
+    assert.equal(page.copied, "worker-02");
+  }
+});
+
+test("recent reservations and identity diagnostics are distinct from verification", async () => {
+  const page = await dashboard(
+    reading((data, node) => {
+      data.identity = {
+        audit: "Audit log not readable",
+        keys: ["submitted-by", "<other>"],
+      };
+      const n = node("worker-06");
+      Object.assign(n.jobs[0], {
+        recent: true,
+        identityReason: "No configured key had a submitter",
+      });
+    }),
+  );
+  assert.match(page.row("worker-06"), /Device mapping provisional 2 \/ 4/);
+  assert.doesNotMatch(
+    page.nodes.innerHTML
+      .split('data-node="worker-06"')[1]
+      .split('class="item"')[0],
+    /class="gpu free"/,
+  );
+  assert.match(
+    text(page.jobRows.innerHTML),
+    /No configured key had a submitter.*Service account · runner 2 requested · device mapping provisional/,
+  );
+  assert.equal(
+    page.identityCounts.textContent,
+    "2 audited · 1 declared · 2 unknown",
+  );
+  assert.equal(page.identityAudit.textContent, "Audit log not readable");
+  assert.match(page.identityKeys.textContent, /submitted-by, <other>$/);
+  assert.match(page.source.textContent, /5\/6 GPU nodes$/);
+});
+
+test("the job finder checks GPUs on each node and copies only eligible hosts", async () => {
+  const page = await dashboard(
+    reading((data, node) => {
+      const template = node("worker-01");
+      data.nodes = Array.from({ length: 7 }, (_, index) => {
+        const current = structuredClone(template);
+        current.name = "node-" + (index + 1);
+        current.free = index < 5 ? 4 : 2;
+        current.allocated = 4 - current.free;
+        for (const d of current.devices.slice(current.free))
+          d.state = "allocated";
+        if (index === 0) current.taints = ["dedicated=gpu:NoSchedule"];
+        if (index === 4) {
+          current.model = "NVIDIA B200";
+          current.verified = false;
+          current.devices = [];
+        }
+        return current;
+      });
+    }),
+  );
+  assert.match(text(page.summary.innerHTML), /^Free GPUs 24 \/ 28/);
+  page.minGpus.value = "4";
+  page.nodeCount.value = "6";
+  page.minGpus.oninput();
+  assert.equal(
+    page.matchSummary.textContent,
+    "4 matching nodes · 2 nodes short",
+  );
+  assert.match(
+    text(page.matches.innerHTML),
+    /DCGM verified Toleration required for dedicated=gpu:NoSchedule/,
+  );
+  page.evidence.value = "scheduler";
+  page.evidence.oninput();
+  assert.equal(
+    page.matchSummary.textContent,
+    "5 matching nodes · 1 node short",
+  );
+  assert.match(
+    text(page.matches.innerHTML),
+    /node-5 4 GPUs free · NVIDIA B200 · Scheduler only/,
+  );
+  assert.doesNotMatch(page.matches.innerHTML, /node-[67]/);
+  await page.copyMatches.onclick();
+  assert.equal(page.copied, "node-1\nnode-2\nnode-3\nnode-4\nnode-5");
+  page.gpuModel.value = "NVIDIA B200";
+  page.gpuModel.oninput();
+  await page.copyMatches.onclick();
+  assert.equal(page.copied, "node-5");
+  await page.refresh(reading(null, 60)); // The B200 label disappears on the next read.
+  assert.equal(page.gpuModel.value, "NVIDIA B200");
+  assert.equal(page.copyMatches.disabled, true);
+  page.gpuModel.value = "";
+  page.minGpus.value = "0";
+  page.minGpus.oninput();
+  assert.equal(page.copyMatches.disabled, true);
 });
 
 test("a reading that was not saved says so, also during the next one", async () => {

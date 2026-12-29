@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 
@@ -91,9 +92,17 @@ def run():
         "--history",
         type=Path,
         metavar="DB",
-        help="Append each successful reading to this local SQLite database",
+        help="Save readings to SQLite and sample every minute while serving",
+    )
+    parser.add_argument(
+        "--retention-days",
+        type=int,
+        metavar="DAYS",
+        help="Prune older samples for this context on each write (default: keep all)",
     )
     options = parser.parse_args()
+    if options.retention_days is not None and (not options.history or options.retention_days < 1):
+        parser.error("--retention-days needs --history and a positive number of days.")
     if options.report:
         try:
             print(json.dumps(history.report(options.report), indent=2))
@@ -102,7 +111,10 @@ def run():
         return
     for path in options.audit_log or ():
         if not os.path.isfile(path):
-            parser.error(f"Cannot read the audit log {path}.")
+            print(
+                f"Cannot read the audit log {path}. Identity coverage may be incomplete.",
+                file=sys.stderr,
+            )
     if options.history and not os.path.isdir(options.history.parent):
         parser.error(f"There is no folder {options.history.parent} for the history.")
     options.user_keys = options.user_keys or DEFAULT_KEYS
@@ -124,7 +136,7 @@ def run():
         for reading in [demo.example()] if options.demo else cluster.collect(options):
             if options.history and not reading.get("partial"):
                 try:
-                    history.record(options.history, reading)
+                    history.record(options.history, reading, options.retention_days)
                 except (OSError, sqlite3.Error) as exc:
                     reading["unsaved"] = True
                     with contextlib.suppress(OSError):  # The log can be on the same full disk.
@@ -141,13 +153,27 @@ def run():
         if reading.get("unsaved"):
             sys.exit(1)
         return
+
+    def timeline(minutes):
+        now = int(time.time())
+        if options.history:
+            context = demo.CLUSTER if options.demo else options.context
+            result = history.dashboard(options.history, context, minutes, now)
+        elif options.demo:
+            result = history.summarize(demo.timeline(minutes, now), minutes, now)
+        else:
+            return {"enabled": False}
+        return dict(result, enabled=True, simulated=options.demo and not options.history, now=now)
+
     try:
-        server = create_server(options.port, readings)
+        server = create_server(options.port, readings, timeline)
     except OSError:
         parser.error(f"Cannot bind 127.0.0.1:{options.port}. Try another --port.")
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"GPUpeek at {url}   Press Ctrl-C to stop.", flush=True)
     with server:
+        if options.history:
+            server.start_sampler()
         if not options.no_browser:
             # A text browser keeps this call waiting, and needs the server meanwhile.
             threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()

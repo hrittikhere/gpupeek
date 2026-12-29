@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from . import dcgm
-from .identity import attribution, audit_index
+from .identity import attribution, audit_index, audit_status
 
 GPU = "nvidia.com/gpu"
 WAIT = 15  # Seconds for kubectl proxy to start, and for each exporter on a fast connection
@@ -317,9 +317,8 @@ def offers(resources, *prefixes):
     return any(units(count) for key, count in resources.items() if key.startswith(prefixes))
 
 
-def split(n, cap, devices):
-    """Whether this node offers MIG slices or time-sliced GPUs, so that a unit is not a whole GPU."""
-    labels = n["metadata"].get("labels", {})
+def split(labels, cap, named, devices):
+    """Whether explicit sharing or MIG evidence shows that a unit is a fraction of a GPU."""
     mig = labels.get("nvidia.com/mig.config", "")
     if (
         labels.get(GPU + ".sharing-strategy", "none") not in ("", "none")
@@ -330,38 +329,41 @@ def split(n, cap, devices):
         or "cloud.google.com/gke-gpu-sharing-strategy" in labels
     ):
         return True
-    offered, installed = (n["status"].get(k, {}) for k in ("allocatable", "capacity"))
-    named = offers(offered, GPU + ".shared", "nvidia.com/mig-")
     if not cap:
         return named
-    # Without such a label, DCGM can still tell.
+    # With mixed MIG resources, DCGM can report MIG slices alongside dedicated GPUs.
     whole = sum(not d.get("mig") for d in devices)
-    if whole < len(devices) and not named:
-        return cap > whole
-    # Twice as many units as GPUs means time slicing. DCGM can also miss a GPU, but hardly half of
-    # them. The capacity includes the units of a failed GPU, and the label includes split GPUs.
-    known = max(whole, 0 if named else units(labels.get(GPU + ".count", 0)))
-    return bool(devices) and known < cap and max(cap, units(installed.get(GPU, 0))) >= 2 * whole
+    return whole < len(devices) and not named and cap > whole
 
 
 def inventory(n, assigned, devices, tolerate=(), note=""):
     m, status = n["metadata"], n["status"]
     labels = m.get("labels", {})
-    installed = status.get("capacity", {})
-    cap = units(status.get("allocatable", {}).get(GPU, 0))
+    offered, installed = (status.get(k, {}) for k in ("allocatable", "capacity"))
+    cap, capacity = (units(resources.get(GPU, 0)) for resources in (offered, installed))
     wanted = {j["pod"]: j["count"] for j in assigned}
     busy = sum(wanted.values())
     # With the mixed MIG strategy, the label also counts the GPUs that are split.
     mixed = offers(installed, "nvidia.com/mig-")
-    counted = 0 if mixed else units(labels.get(GPU + ".count", 0))
-    size = max(cap, units(installed.get(GPU, 0)), counted, busy)
-    shared = split(n, cap, devices)
+    physical = units(labels.get(GPU + ".count", 0))
+    size = max(cap, capacity, 0 if mixed else physical, busy)
+    named = offers(offered, GPU + ".shared", "nvidia.com/mig-")
+    shared = split(labels, cap, named, devices)
+    whole = sum(not d.get("mig") for d in devices)
+    discrepancy = ""
+    if 0 < physical < cap:
+        discrepancy = f"Kubernetes offers {cap} GPU units. The GPU count label reports {physical}."
+    # A large gap also warrants caution without a label. A small gap can be a missing DCGM sample.
+    elif not shared and devices and cap > max(whole, physical) and cap >= 2 * whole:
+        discrepancy = f"Kubernetes offers {cap} GPU units. DCGM reports {whole} whole GPUs."
     # The kubelet reports 0 a few minutes after it has lost the device plugin.
     present = GPU in installed or labels.get(GPU + ".present") == "true"
     gpus = size or shared or devices or present
     reason = blocked(n, tolerate)
     if not reason and shared:
         reason = "Shared / MIG"
+    elif not reason and discrepancy:
+        reason = "GPU count discrepancy"
     elif not reason and not cap:
         reason = "No allocatable GPUs" if gpus else "No GPUs"
     free = 0 if reason else max(0, cap - busy)
@@ -370,29 +372,34 @@ def inventory(n, assigned, devices, tolerate=(), note=""):
     # A reservation is a count. Only show indices when the exporter agrees on the pod.
     mapped = Counter(d["pod"] for d in devices if d["pod"])
     if shared:
-        note = "GPUpeek does not assign MIG slices or time-sliced GPUs to pods."
+        shared_note = "GPUpeek does not assign MIG slices or time-sliced GPUs to pods."
+        note = " ".join(filter(None, (shared_note, discrepancy, note)))
+    elif discrepancy:
+        note = " ".join(filter(None, (discrepancy, note)))
     elif any(d.get("conflict") for d in devices):
         note = "DCGM names several pods or slices for one GPU."
     elif devices and len(devices) != size:
         note = f"DCGM and Kubernetes count different numbers of GPUs: {len(devices)} and {size}."
     known = bool(size and devices and not note)
-    verified = known and mapped == wanted
     recent = {j["pod"] for j in assigned if j.get("recent")}
+    verified = known and not recent and mapped == wanted
     if known and not mapped and wanted.keys() - recent:
         note = "The exporter names no pods here. Check that its Kubernetes pod mapping is on."
-    elif known and not verified:
+    elif known and mapped != wanted:
         note = "DCGM and Kubernetes name different pods. This is normal while a pod starts or ends."
+    elif known and recent:
+        note = "Device assignments are provisional while a recently started pod settles."
     for d in devices:
         # While pods change, an old reading can name an earlier pod with the same name.
-        sure = verified or d["pod"] not in recent
-        if known and sure and d["pod"] and mapped[d["pod"]] == wanted.get(d["pod"]):
+        ambiguous = d["pod"] in recent
+        if known and not ambiguous and d["pod"] and mapped[d["pod"]] == wanted.get(d["pod"]):
             d["state"] = "allocated"
         elif verified:
             # When a GPU is not allocatable, nothing here says which one it is.
             d["state"] = "free" if not reason and free == size - busy else "held"
         else:
             d.update(state="unknown", pod="")
-        if d["pod"] in recent:
+        if ambiguous:
             for field in dcgm.READINGS:
                 d.pop(field, None)
         d["idle"] = d["state"] == "allocated" and d.get("util") == 0
@@ -402,14 +409,19 @@ def inventory(n, assigned, devices, tolerate=(), note=""):
         ready=reason != "Not ready",
         reason=reason,
         shared=shared,
+        uncertain=bool(discrepancy),
+        provisional=bool(recent),
         taints=[taint_text(t) for t in hard_taints(n)],
         total=size,
+        capacity=capacity,
+        allocatable=cap,
         allocated=busy,
         free=free,
         jobs=assigned,
         devices=devices,
         verified=verified,
         telemetry=note if gpus else "",
+        **({"physical": physical} if physical else {}),
     )
 
 
@@ -418,8 +430,11 @@ def just_started(pod, now):
     start = pod.get("status", {}).get("startTime")
     if not start:
         return True
-    started = dt.datetime.fromisoformat(start.removesuffix("Z") + "+00:00")
-    return now - started < dt.timedelta(minutes=1)
+    try:
+        started = dt.datetime.fromisoformat(start.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    return started.tzinfo is None or now - started < dt.timedelta(minutes=1)
 
 
 def collect(options):
@@ -440,6 +455,7 @@ def collect(options):
         now = dt.datetime.now(dt.timezone.utc)
         exports, jobs = {}, {}
         audit, missing = audit_index(options.audit_log)
+        identity = dict(audit=audit_status(missing), keys=list(options.user_keys))
         waiting = 0
         for p in pods:
             m, s = p["metadata"], p["spec"]
@@ -455,7 +471,7 @@ def collect(options):
                 exports[host] = (hosts[host], m, options.exporter_port, limit)
             count = demand(s)
             if count and host:
-                job = dict(pod=m["namespace"] + "/" + m["name"], count=count)
+                job = dict(pod=m["namespace"] + "/" + m["name"], count=count, uid=m.get("uid"))
                 job.update(attribution(p, audit, options.user_keys, missing))
                 job["started"] = p.get("status", {}).get("startTime")
                 if just_started(p, now):
@@ -484,6 +500,7 @@ def collect(options):
                 time=now.isoformat(timespec="seconds"),
                 cluster=context,
                 waiting=waiting,
+                identity=identity,
                 nodes=sorted(rows, key=lambda r: (-r["free"], not r["total"], r["name"])),
                 **more,
             )

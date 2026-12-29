@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from gpupeek.identity import DEFAULT_KEYS, attribution, audit_index, submitter
+from gpupeek.identity import DEFAULT_KEYS, attribution, audit_index, audit_status, submitter
 
 REPLICASET = "system:serviceaccount:kube-system:replicaset-controller"
 
@@ -48,6 +48,7 @@ class Attribution(unittest.TestCase):
         }
         result = attribution(pod, {}, DEFAULT_KEYS)
         self.assertEqual((result["user"], result["source"]), ("", ""))
+        self.assertIn("Audit log not configured", result["identityReason"])
         self.assertEqual(result["account"], "runner")
         self.assertEqual(result["runtime"], {"worker": 0})
 
@@ -106,9 +107,23 @@ class Attribution(unittest.TestCase):
             e["responseObject"]["metadata"]["namespace"] = "kube-system"
         self.assertEqual(self.named(created, deploy), ("alice", "Workload audit"))
 
+    def test_custom_kube_system_controller_does_not_authenticate_an_owner_link(self):
+        helper = "system:serviceaccount:kube-system:custom-controller"
+        pod = event("train", REPLICASET, "rs")
+        rs = event("rs", helper, "deploy")
+        deploy = event("deploy", "alice")
+        self.assertEqual(self.named(pod, rs, deploy), ("alice", "Owner reference"))
+        pod = event("train", helper, "deploy", impersonatedUser={"username": REPLICASET})
+        self.assertEqual(self.named(pod, deploy), ("alice", "Owner reference"))
+        pod = event("train", REPLICASET, "deploy", impersonatedUser={"username": helper})
+        self.assertEqual(self.named(pod, deploy), ("alice", "Owner reference"))
+
     def test_service_account_is_named_but_not_a_submitter(self):
         log = event("train", "system:serviceaccount:lab:runner")
         self.assertEqual(self.named(log), ("", "Created by lab:runner"))
+        self.meta["ownerReferences"] = [owner("rs")]
+        log = event("rs", "system:serviceaccount:lab:runner")
+        self.assertEqual(self.named(log), ("", "Owner created by lab:runner"))
 
     def test_impersonated_person(self):
         portal = "system:serviceaccount:portal:proxy"
@@ -121,6 +136,30 @@ class Attribution(unittest.TestCase):
         superman = {"username": "superman", "groups": ["system:masters"]}
         log = event("train", "maya", impersonatedUser=superman)
         self.assertEqual(self.named(log), ("maya", "Pod audit as superman"))
+        log = event("train", portal, impersonatedUser=superman)
+        self.assertEqual(self.named(log), ("", "Created by portal:proxy"))
+        log = event("train", "maya", impersonatedUser={"username": REPLICASET})
+        self.assertEqual(self.named(log), ("maya", "Pod audit as " + REPLICASET))
+
+    def test_why_identity_is_unknown(self):
+        pod = {"metadata": self.meta, "spec": {}}
+        readable = self.folder / "empty.jsonl"
+        readable.write_text("")
+        for paths, status, reason in (
+            ([], "Audit log not configured", "Audit log not configured"),
+            ([self.folder / "gone.jsonl"], "Audit log not found", "Audit log not found"),
+            ([self.folder], "Audit log not readable", "Audit log not readable"),
+            ([readable], "Audit log readable", "Not in audit log"),
+        ):
+            with self.subTest(status=status):
+                index, missing = audit_index(paths)
+                self.assertEqual(audit_status(missing), status)
+                job = attribution(pod, index, DEFAULT_KEYS, missing)
+                self.assertEqual(
+                    job["identityReason"], reason + ". No configured identity key matched."
+                )
+        self.meta["labels"] = {"username": "lee"}
+        self.assertNotIn("identityReason", attribution(pod, {}, DEFAULT_KEYS))
 
     def test_unusable_files_and_lines(self):
         good = json.dumps(event("train", "lee")).encode()
@@ -132,4 +171,4 @@ class Attribution(unittest.TestCase):
         log.write_bytes(b"\xef\xbb\xbf" + good)  # PowerShell starts a file like this.
         index, missing = audit_index([self.folder / "rotated-away", log])
         self.assertIn(("lab", "train", "train-uid"), index)
-        self.assertEqual(missing, "Audit log not readable")
+        self.assertEqual(missing, "Audit log not found")
