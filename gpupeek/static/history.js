@@ -2,6 +2,8 @@
 (() => {
   const panel = document.getElementById("history");
   let cluster,
+    direct = false,
+    controller,
     request = 0,
     minutes = 15;
   const windows = { 15: "15 min", 60: "1 hour", 1440: "24 hours" };
@@ -11,6 +13,7 @@
     ["memoryPct", "VRAM used", "%", "memoryCount"],
     ["powerW", "Board power", " kW", "powerCount"],
   ];
+  const isSample = (p) => p.gpuCount != null || p.free != null;
   const number = (v, digits = 1, unit = "") =>
     v == null ? "—" : v.toFixed(digits) + unit;
   const time = (ts) =>
@@ -31,7 +34,9 @@
 
   function chart([key, label, unit], rows, now) {
     const top =
-      unit === "%" ? 100 : Math.max(1, ...rows.map((row) => row[key] || 0));
+      unit === "%"
+        ? 100
+        : rows.reduce((max, row) => Math.max(max, row[key] || 0), 1);
     // Draw each contiguous run separately. Neither gaps nor unavailable fields imply a zero.
     const runs = [];
     let run;
@@ -71,10 +76,10 @@
     return Math.max(0, Math.min(1, 1 - (now - ts) / (minutes * 60)));
   }
 
-  function plot(rows, now) {
+  function plot(rows, now, samples, selectedTime) {
     const graphs = $("trends");
-    graphs.innerHTML = charts.map((c) => chart(c, rows, now)).join("");
-    const samples = rows.filter((p) => p.free != null);
+    const visible = direct ? charts.slice(1) : charts;
+    graphs.innerHTML = visible.map((c) => chart(c, rows, now)).join("");
     const slider = $("sampleIndex");
     slider.max = Math.max(0, samples.length - 1);
     slider.disabled = samples.length < 2;
@@ -82,10 +87,11 @@
       const row = samples[index];
       if (!row) return;
       slider.value = index;
+      slider.sampleTime = row.ts;
       const stamp = time(row.ts);
       $("sampleTime").textContent = stamp;
       slider.setAttribute("aria-valuetext", stamp);
-      charts.forEach(([key, , unit, coverage], i) => {
+      visible.forEach(([key, , unit, coverage], i) => {
         const card = graphs.children[i];
         const value = row[key];
         card.querySelector("b").textContent =
@@ -110,14 +116,21 @@
       svg.onpointermove = svg.onpointerdown = (e) => {
         const rect = svg.getBoundingClientRect();
         const ts = now - (1 - (e.clientX - rect.x) / rect.width) * minutes * 60;
-        let nearest = 0;
-        for (let i = 1; i < samples.length; i++)
-          if (Math.abs(samples[i].ts - ts) < Math.abs(samples[nearest].ts - ts))
-            nearest = i;
-        inspect(nearest);
+        // Search the sorted timestamps, including sparse windows with gaps.
+        let lo = 0,
+          hi = samples.length - 1;
+        while (lo < hi) {
+          const middle = Math.floor((lo + hi) / 2);
+          if (samples[middle].ts < ts) lo = middle + 1;
+          else hi = middle;
+        }
+        const nearest =
+          lo && ts - samples[lo - 1].ts <= samples[lo].ts - ts ? lo - 1 : lo;
+        if (samples[nearest].ts !== slider.sampleTime) inspect(nearest);
       };
     }
-    inspect(samples.length - 1);
+    const selected = samples.findIndex((r) => r.ts === selectedTime);
+    inspect(selected < 0 ? samples.length - 1 : selected);
   }
 
   function table(labels, rows) {
@@ -157,57 +170,76 @@
         "Samples",
         "Idle check",
       ],
-      [...pods]
-        .sort((a, b) => Number(b.sustained) - Number(a.sustained))
-        .map((p) => [
-          `<code>${esc(p.pod)}</code><small>${esc(p.node)}</small>`,
-          esc(p.user || "Unknown"),
-          esc(p.count),
-          duration(p.durationSec),
-          number(p.utilPct, 1, "%"),
-          number(p.memoryGiB, 1, " GiB"),
-          p.validSamples + " / " + p.expectedSamples,
-          p.sustained
-            ? '<span class="idleFlag">Idle ≥15m</span>'
-            : p.validSamples < p.expectedSamples
-              ? "Incomplete"
-              : "—",
-        ]),
+      pods.map((p) => [
+        `<code>${esc(p.pod)}</code><small>${esc(p.node)}</small>`,
+        esc(p.user || "Unknown"),
+        esc(p.count),
+        duration(p.durationSec),
+        number(p.utilPct, 1, "%"),
+        number(p.memoryGiB, 1, " GiB"),
+        p.validSamples + " / " + p.expectedSamples,
+        p.sustained
+          ? '<span class="idleFlag">Idle ≥15m</span>'
+          : p.validSamples < p.expectedSamples
+            ? "Incomplete"
+            : "—",
+      ]),
     );
   }
+  const ranges = Object.values(windows).join(" · ");
+  function close() {
+    request++;
+    controller?.abort();
+    $("historyState").textContent = ranges;
+    $("historyBody").innerHTML = "";
+    $("historyBody").removeAttribute("aria-busy");
+  }
   function shell() {
-    panel.innerHTML = `<details class="panel"><summary>
+    panel.innerHTML = `<details class="panel" id="historyView"><summary>
       <strong>Usage history</strong><span id="historyState"></span>${icon("arrow")}</summary>
-      <div class="tools"><h2>Cluster activity</h2>
+      <div class="tools"><h2>${direct ? "GPU telemetry" : "Cluster activity"}</h2>
       <div class="filters" role="group" aria-label="History window">${Object.entries(
         windows,
       )
         .map(([v, label]) => `<button data-window="${v}">${label}</button>`)
         .join("")}</div></div>
       <div id="historyBody"></div></details>`;
+    $("historyState").textContent = ranges;
+    $("historyView").ontoggle = () =>
+      $("historyView").open ? load() : close();
     for (const b of panel.querySelectorAll("[data-window]"))
       b.onclick = () => {
+        pages.delete("hours");
+        pages.delete("reservations");
         minutes = +b.dataset.window;
-        load(cluster);
+        load();
       };
   }
-  async function load(context) {
-    const token = ++request;
-    if (cluster !== context) {
-      cluster = context;
-      panel.hidden = true;
-      shell();
+  function pagedTable(id, all, format) {
+    function repaint() {
+      $(id).innerHTML = format(pageRows(id, all, repaint));
     }
+    repaint();
+  }
+  async function load() {
+    const token = ++request;
+    controller?.abort();
+    controller = new AbortController();
     for (const b of panel.querySelectorAll("[data-window]"))
       b.setAttribute("aria-pressed", +b.dataset.window === minutes);
     const body = $("historyBody");
     body.setAttribute("aria-busy", "true");
     let visible = true;
+    const active = controller;
+    const timeout = setTimeout(() => active.abort(), 30000);
     try {
-      const response = await fetch("/history?minutes=" + minutes, {
-        cache: "no-store",
-        signal: AbortSignal.timeout(30000),
-      });
+      const response = await fetch(
+        (direct ? "/charts" : "/history") + "?minutes=" + minutes,
+        {
+          cache: "no-store",
+          signal: active.signal,
+        },
+      );
       if (!response.ok) throw Error();
       const result = await response.json();
       if (token !== request) return;
@@ -215,38 +247,91 @@
         visible = false;
         return;
       }
-      const { series, users, idle, now, simulated } = result;
+      const { users = [], idle = [], now, simulated } = result;
+      const series = direct
+        ? result.rows.map((row) =>
+            Object.fromEntries(result.columns.map((key, i) => [key, row[i]])),
+          )
+        : result.series;
       const count = idle.filter((p) => p.sustained).length;
       $("historyState").innerHTML =
         (simulated ? "Demo · " : "") +
         windows[minutes] +
         " · " +
-        (count
-          ? `<span class="idleFlag">${count} sustained idle ${count === 1 ? "pod" : "pods"}</span>`
-          : "No confirmed idle pods");
-      const readings = series.filter((p) => p.free != null);
+        (direct
+          ? "DCGM"
+          : count
+            ? `<span class="idleFlag">${count} sustained idle ${count === 1 ? "pod" : "pods"}</span>`
+            : "No confirmed idle pods");
+      const readings = series.filter(isSample);
       const samples = readings.length;
       const stale = samples && now - readings.at(-1).ts > 90;
+      const focus = document.activeElement;
+      const selectedTime =
+        focus?.id === "sampleIndex" ? focus.sampleTime : undefined;
+      const pager = focus?.parentElement?.id;
+      const pageControl =
+        pager === "hoursPager" || pager === "reservationsPager"
+          ? [...focus.parentElement.children].indexOf(focus)
+          : -1;
       body.innerHTML = samples
         ? `
-        <div id="trends"></div>
+        <div id="trends" class="${direct ? "telemetry" : ""}"></div>
         <div class="scrub"><label for="sampleIndex">Reading at <b id="sampleTime"></b></label><input id="sampleIndex" type="range" min="0" step="1"><span>${samples} ${samples === 1 ? "sample" : "samples"}</span></div>
-        <h3>GPU-hours by submitter <small>Last ${windows[minutes]}</small></h3>${accounting(users)}
-        <h3>${stale ? "Last recorded" : "Current"} reservations <small>${stale ? "No recent sample" : "Last 15 min"}</small></h3>${reservations(idle)}
+        ${
+          direct
+            ? '<p class="historyNote">Each chart shows how many GPUs contributed to the reading. Gaps indicate missing data.</p>'
+            : `
+        <div class="historyHeading"><h3>GPU-hours by submitter <small>Last ${windows[minutes]}</small></h3><nav id="hoursPager" class="pager" aria-label="GPU-hours by submitter" hidden></nav></div><div id="hours"></div>
+        <div class="historyHeading"><h3>${stale ? "Last recorded" : "Current"} reservations <small>${stale ? "No recent sample" : "Last 15 min"}</small></h3><nav id="reservationsPager" class="pager" aria-label="Reservations" hidden></nav></div><div id="reservations"></div>
         <p class="historyNote">Sustained idle requires 15 minutes of verified 0% utilization across every reserved GPU. Missing data breaks the streak. Idle GPUs remain reserved.</p>`
+        }`
         : '<p class="historyNote">No readings in this window. Leave GPUpeek running to collect samples.</p>';
-      if (samples) plot(series, now);
+      if (samples) {
+        plot(series, now, readings, selectedTime);
+        if (!direct) {
+          pagedTable("hours", users, accounting);
+          const sorted = [...idle].sort(
+            (a, b) => Number(b.sustained) - Number(a.sustained),
+          );
+          pagedTable("reservations", sorted, reservations);
+        }
+        if (selectedTime != null)
+          $("sampleIndex").focus({ preventScroll: true });
+        if (pageControl >= 0)
+          $(pager)?.children[pageControl]?.focus({ preventScroll: true });
+      }
     } catch {
       if (token !== request) return;
       $("historyState").textContent = "History unavailable";
       body.innerHTML =
         '<p class="historyNote">Could not read local history. Check the terminal and refresh to retry.</p>';
     } finally {
+      clearTimeout(timeout);
       if (token === request) {
         panel.hidden = !visible;
         body.removeAttribute("aria-busy");
       }
     }
   }
-  window.renderHistory = load;
+  // The inventory reports whether recording is enabled. Avoid even a
+  // history request until the user actually opens the panel.
+  window.renderHistory = (context, standalone = false, enabled = true) => {
+    if (!enabled) {
+      if (cluster != null) close();
+      panel.hidden = true;
+      cluster = undefined;
+      return;
+    }
+    if (cluster !== context || direct !== standalone) {
+      if (cluster != null) close();
+      cluster = context;
+      direct = standalone;
+      pages.delete("hours");
+      pages.delete("reservations");
+      shell();
+    }
+    panel.hidden = false;
+    if ($("historyView").open) return load();
+  };
 })();

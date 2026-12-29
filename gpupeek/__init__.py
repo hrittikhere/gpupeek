@@ -1,1 +1,1 @@
-"""GPUpeek — a loopback-only Kubernetes GPU dashboard."""
+"""GPUpeek — a loopback-only NVIDIA DCGM and Kubernetes dashboard."""

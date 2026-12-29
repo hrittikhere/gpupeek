@@ -1,6 +1,8 @@
 """Separate authenticated API actors from declared users and runtime identities."""
 
+import hashlib
 import json
+import os
 
 DEFAULT_KEYS = ("submitted-by", "kubeflow.org/user", "hub.jupyter.org/username", "username")
 SERVICE_ACCOUNT = "system:serviceaccount:"
@@ -19,24 +21,79 @@ AUDIT_NOT_FOUND = "Audit log not found"
 AUDIT_UNREADABLE = "Audit log not readable"
 
 
+class AuditFiles:
+    """An append-only index per server. No raw event or cache is written to disk."""
+
+    def __init__(self, paths):
+        self.paths = paths or ()
+        self.files = {}
+
+    def read(self, path):
+        with path.open("rb") as stream:
+            st = os.fstat(stream.fileno())
+            key = st.st_dev, st.st_ino
+            version = (key, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            digest = hashlib.sha256()
+            if path in self.files:
+                old, offset, previous, index, partial = self.files[path]
+                if old == version:
+                    return index, partial
+                if old[0] == key and st.st_size > old[1]:
+                    # Same inode can be truncated and regrown between polls. Validate the
+                    # committed prefix before trusting old actors, without parsing it again.
+                    while stream.tell() < offset:
+                        chunk = stream.read(min(1024**2, offset - stream.tell()))
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                    if digest.digest() != previous:
+                        stream.seek(0)
+                        digest = hashlib.sha256()
+            if not stream.tell():
+                index = {}
+            partial = {}
+            # Only commit newline-terminated records to the index. Revisit the final
+            # unterminated line on append, even if it is valid JSON at this instant.
+            offset = stream.tell()
+            while offset < st.st_size:
+                line = stream.readline(st.st_size - offset)
+                if not line:
+                    break
+                complete = line.endswith(b"\n")
+                if complete:
+                    offset += len(line)
+                    digest.update(line)
+                try:
+                    record = created(json.loads(line.decode("utf-8-sig", "replace")))
+                    (index if complete else partial).update(record)
+                except (ValueError, TypeError, AttributeError, RecursionError):
+                    pass
+                if not complete:
+                    break
+            self.files[path] = version, offset, digest.digest(), index, partial
+            return index, partial
+
+    def index(self):
+        combined = {}
+        missing = NO_AUDIT_MATCH if self.paths else ""
+        for path in self.paths:
+            try:
+                index, partial = self.read(path)
+                combined.update(index)
+                combined.update(partial)
+            except FileNotFoundError:
+                self.files.pop(path, None)
+                if missing != AUDIT_UNREADABLE:
+                    missing = AUDIT_NOT_FOUND
+            except OSError:
+                self.files.pop(path, None)
+                missing = AUDIT_UNREADABLE
+        return combined, missing
+
+
 def audit_index(paths):
-    """Index who created each object. Also return why a pod can be missing from the index."""
-    index = {}
-    missing = NO_AUDIT_MATCH if paths else ""
-    for path in paths or ():
-        try:
-            with path.open(encoding="utf-8-sig", errors="replace") as events:
-                for line in events:
-                    try:
-                        index.update(created(json.loads(line)))
-                    except (ValueError, TypeError, AttributeError, RecursionError):
-                        continue  # A damaged or partial line costs only itself.
-        except FileNotFoundError:
-            if missing != AUDIT_UNREADABLE:
-                missing = AUDIT_NOT_FOUND
-        except OSError:  # An optional file must not hide the free GPUs.
-            missing = AUDIT_UNREADABLE
-    return index, missing
+    """Return the creation index and a reason if events may be missing."""
+    return (paths if isinstance(paths, AuditFiles) else AuditFiles(paths)).index()
 
 
 def audit_status(missing):

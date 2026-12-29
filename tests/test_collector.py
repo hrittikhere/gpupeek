@@ -563,3 +563,99 @@ DCGM_FI_DEV_FB_FREE{gpu="0",GPU_I_ID="7",GPU_I_PROFILE="1g.10gb"} 9728"""
             'DCGM_FI_DEV_GPU_UTIL{gpu="0",namespace="lab",pod="' + p + '"} 0' for p in ["a", "b"]
         )
         self.assertTrue(dcgm.parse(raw, "worker")[0]["conflict"])
+
+
+class Fidelity(unittest.TestCase):
+    @staticmethod
+    def parse(*rows):
+        return dcgm.parse("\n".join("DCGM_FI_DEV_" + row for row in rows), "worker", now=1000)
+
+    def test_modern_units_win_even_when_order_changes(self):
+        rows = [
+            'GPU_UTIL{gpu="1"} 7',
+            'GPU_UTIL_RATIO{gpu="1"} 0.81',
+            'FB_USED{gpu="1"} 5',
+            'FB_USED_BYTES{gpu="1"} 9',
+            'POWER_USAGE{gpu="1"} 99',
+            'BOARD_POWER_WATTS{gpu="1"} 300',
+        ]
+        for sequence in (rows, reversed(rows)):
+            (device,) = self.parse(*sequence)
+            self.assertEqual((device["util"], device["used"], device["watts"]), (0.81, 9, 300))
+
+    def test_uuid_collisions_leave_no_invented_metrics(self):
+        for rows in (
+            ['GPU_UTIL{gpu="0",UUID="GPU-A"} 5', 'FB_USED{gpu="0",uuid="GPU-B"} 1'],
+            ['GPU_UTIL{gpu="0",UUID="GPU-A"} 5', 'FB_USED{gpu="1",UUID="GPU-A"} 1'],
+        ):
+            for sequence in (rows, reversed(rows)):
+                devices = self.parse(*sequence)
+                self.assertTrue(all(d["conflict"] for d in devices))
+                self.assertFalse(any("util" in d or "used" in d for d in devices))
+                self.assertFalse(inventory(node(), [], devices)["verified"])
+
+    def test_stale_explicit_samples_never_verify_a_free_gpu(self):
+        for timestamp, stale in (
+            ("1000000", False),
+            ("910000", False),
+            ("909999", True),
+            ("1005001", True),
+            ("invalid", True),
+        ):
+            devices = self.parse('GPU_UTIL{gpu="0"} 0 ' + timestamp, 'GPU_UTIL{gpu="1"} 0')
+            row = inventory(node(), [], devices)
+            self.assertEqual(row["verified"], not stale)
+            self.assertEqual("util" in devices[0], not stale)
+            self.assertNotIn("sampleAt", devices[1])
+            if timestamp != "invalid":
+                self.assertEqual(devices[0]["sampleAt"], int(timestamp) / 1000)
+
+    def test_exporter_identity_prevents_reused_pod_name(self):
+        job = {"pod": "ml/train", "count": 1, "uid": "new"}
+        for uid in ("old", "new"):
+            devices = self.parse(
+                'GPU_UTIL{gpu="0",pod_name="train",pod_namespace="ml",'
+                f'container_name="c",pod_uid="{uid}"}} 0',
+                'GPU_UTIL{gpu="1"} 0',
+            )
+            row = inventory(node(), [job], devices)
+            self.assertEqual(row["verified"], uid == "new")
+            self.assertEqual(devices[0]["idle"], uid == "new")
+            if uid == "old":
+                self.assertTrue(devices[0]["stale"])
+                self.assertNotIn("util", devices[0])
+                self.assertFalse(devices[0]["pod"])
+            else:
+                self.assertEqual(devices[0]["container"], "c")
+
+    def test_duplicate_readings_and_instance_data(self):
+        for field in ("GPU_I_ID", "GPU_I_PROFILE", "GPU_CI_ID"):
+            devices = self.parse(
+                'GPU_UTIL{gpu="0"} 2',
+                f'GPU_UTIL{{gpu="0",{field}="1"}} 99',
+            )
+            self.assertEqual(devices[0]["util"], 0.02)
+            self.assertTrue(devices[0]["mig"])
+            self.assertTrue(devices[0]["conflict"])
+        (device,) = self.parse('GPU_UTIL{gpu="0"} 2', 'GPU_UTIL{gpu="0"} 99')
+        self.assertTrue(device["conflict"])
+        self.assertNotIn("util", device)
+
+    def test_repeated_labels_do_not_cache_values(self):
+        sample = 'GPU_UTIL{gpu="0",uuid="GPU-one"} '
+        a, b = [self.parse(sample + str(v))[0] for v in (10, 20)]
+        self.assertEqual((a["util"], b["util"]), (0.1, 0.2))
+
+    def test_supplied_inventory_does_not_repeat_lists(self):
+        options = SimpleNamespace(
+            inventory=lambda: ([node()], []),
+            context="a",
+            audit_log=None,
+            no_metrics=True,
+            exporter_namespace=None,
+            user_keys=[],
+            tolerate=[],
+        )
+        with patch.object(cluster, "items", side_effect=AssertionError):
+            (reading,) = cluster.collect(options)
+        self.assertEqual(reading["nodes"][0]["free"], 2)

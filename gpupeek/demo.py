@@ -62,6 +62,13 @@ def example():
                         nvlink=round(175e9 * util),
                     )
                 )
+                if name == "train-iris-0":
+                    devices[-1].update(
+                        util=(0.91, 0.88, 0.24, 0.94)[i],
+                        temperature=(65, 66, 43, 68)[i],
+                        watts=(862, 840, 338, 887)[i],
+                        nvlink=(156e9, 148e9, 29e9, 161e9)[i],
+                    )
                 # This pair reproduces the worked example in the README.
                 if name == "inference-blue":
                     devices[-1].update(
@@ -92,6 +99,15 @@ def example():
         waiting=0,
         nodes=sorted(nodes, key=lambda n: (-n["free"], n["name"])),
     )
+
+
+def seed_diagnostics(tracker):
+    """Two preceding samples for the offline comparison, never written to history."""
+    now = dt.datetime.now(dt.timezone.utc)
+    for seconds in (120, 60):
+        sample = example()
+        sample["time"] = (now - dt.timedelta(seconds=seconds)).isoformat(timespec="seconds")
+        tracker.observe(sample)
 
 
 def timeline(minutes, now):

@@ -1,0 +1,184 @@
+#diagnostics {
+  margin-bottom: 20px;
+}
+#diagnostics summary,
+.diag-title,
+.diag-controls,
+.diag-message,
+.diag-meter {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#diagnostics summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 17px 24px;
+  flex-wrap: wrap;
+}
+#diagnostics summary::-webkit-details-marker {
+  display: none;
+}
+#diagnostics summary strong {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+}
+#diagnostics summary svg {
+  margin-left: auto;
+  color: var(--muted);
+}
+#diagnostics details[open] summary {
+  border-bottom: 1px solid var(--line);
+}
+#diagnostics details[open] summary svg {
+  transform: rotate(180deg);
+}
+#diagBody {
+  padding: 16px 24px 18px;
+}
+.diag-title {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.diag-title b {
+  font: 600 14px var(--mono);
+  overflow-wrap: anywhere;
+}
+.diag-title span,
+.diag-coverage,
+#diagBody p {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.diag-controls button {
+  min-height: 32px;
+  padding: 3px 11px;
+  font-size: 17px;
+}
+.diag-message,
+.diag-flag {
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+.diag-message {
+  background: #f0f3fb;
+  color: #35466d;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.diag-message.attention,
+.diag-flag {
+  background: #fff3dd;
+  color: #804604;
+}
+.diag-flag {
+  font-weight: 550;
+  padding: 3px 9px;
+}
+#diagBody table {
+  margin: 14px 0 12px;
+  overflow: hidden;
+}
+#diagBody td,
+#diagBody th {
+  text-align: right;
+  padding: 10px 14px;
+  font: inherit;
+}
+#diagBody th {
+  font-weight: 550;
+}
+#diagBody thead th {
+  font-size: 13px;
+  background: #f6f8fb;
+  color: var(--muted);
+}
+#diagBody th:first-child {
+  text-align: left;
+}
+#diagBody tbody th {
+  color: var(--ink);
+  background: transparent;
+}
+#diagBody tr.low {
+  background: #fffbf2;
+}
+.diag-meter {
+  justify-content: flex-end;
+  font-weight: 550;
+}
+.diag-meter span {
+  width: clamp(64px, 12vw, 160px);
+  height: 8px;
+  background: #e6eaf2;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-right: auto;
+}
+.diag-meter i {
+  display: block;
+  background: var(--alloc);
+  height: 100%;
+  border-radius: 4px;
+}
+.low .diag-meter i {
+  background: #cb740e;
+}
+#diagBody thead th:nth-child(2) {
+  text-align: left;
+}
+@media (max-width: 820px) {
+  #diagnostics summary {
+    gap: 8px;
+    padding: 15px 16px;
+  }
+  .diag-coverage {
+    order: 4;
+    flex-basis: 100%;
+  }
+  #diagBody {
+    padding: 14px 16px;
+  }
+  #diagBody table,
+  #diagBody tbody {
+    display: block;
+    width: 100%;
+    border: 0;
+  }
+  #diagBody tbody {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(224px, 100%), 1fr));
+    gap: 10px;
+  }
+  #diagBody thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+  }
+  #diagBody tr {
+    display: block;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 8px 12px;
+  }
+  #diagBody td,
+  #diagBody th {
+    display: flex;
+    justify-content: space-between;
+    border: 0;
+    padding: 4px 0;
+    font-size: 13px;
+  }
+  #diagBody td::before {
+    content: attr(data-field);
+    color: var(--muted);
+  }
+  .diag-meter {
+    gap: 6px;
+  }
+}

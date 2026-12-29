@@ -7,6 +7,7 @@
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/style.css" />
     <link rel="stylesheet" href="/history.css" />
+    <link rel="stylesheet" href="/diagnostics.css" />
   </head>
   <body>
     <header>
@@ -19,7 +20,7 @@
     <main class="wrap">
       <div class="title">
         <div>
-          <h1>GPU availability</h1>
+          <h1 id="pageTitle">GPU availability</h1>
           <p id="specs"></p>
         </div>
         <div class="controls">
@@ -34,7 +35,7 @@
       <p id="alert" role="alert"></p>
       <p id="notice"></p>
       <p class="spoken" id="said" role="status"></p>
-      <p id="loading" role="status">Reading cluster inventory…</p>
+      <p id="loading" role="status">Reading GPU inventory…</p>
       <section
         class="panel summary"
         id="summary"
@@ -83,6 +84,12 @@
           <button id="copyMatches" disabled></button>
         </div>
         <p class="finderNote" id="matchNote"></p>
+        <nav
+          class="pager"
+          id="matchesPager"
+          aria-label="Matching nodes"
+          hidden
+        ></nav>
         <ul
           class="matches"
           id="matches"
@@ -90,10 +97,30 @@
           hidden
         ></ul>
       </section>
-      <section class="panel workloads" hidden aria-label="GPU workloads">
+      <section id="diagnostics" hidden></section>
+      <section
+        class="panel workloads"
+        id="workloads"
+        hidden
+        aria-label="GPU workloads"
+      >
         <div class="tools">
           <h2>GPU workloads <span id="jobTotal"></span></h2>
           <span class="sub" id="capacity"></span>
+        </div>
+        <div class="pageTools" id="jobTools" hidden>
+          <input
+            type="search"
+            id="jobSearch"
+            placeholder="Search node, pod or submitter"
+            aria-label="Search all GPU workloads"
+          />
+          <nav
+            class="pager"
+            id="jobRowsPager"
+            aria-label="GPU workloads"
+            hidden
+          ></nav>
         </div>
         <div id="jobTable" aria-label="GPU workloads">
           <div class="labels workgrid" id="jobHeader" role="row">
@@ -124,31 +151,50 @@
             </button>
           </div>
         </div>
+        <div class="pageTools" id="nodeTools" hidden>
+          <input
+            type="search"
+            id="nodeSearch"
+            placeholder="Search node, model or pod"
+            aria-label="Search all nodes"
+          />
+          <nav
+            class="pager"
+            id="nodesPager"
+            aria-label="Node inventory"
+            hidden
+          ></nav>
+        </div>
         <div class="labels grid">
-          <span>Node</span><span>Status</span><span>GPU allocation</span
-          ><span class="align">Free / total</span><span></span>
+          <span>Node</span><span id="statusLabel">Status</span
+          ><span id="deviceLabel">GPU allocation</span
+          ><span class="align" id="countLabel">Free / total</span><span></span>
         </div>
         <div id="nodes"></div>
         <div class="bottom">
           <div class="legend">
-            <span class="key"><i></i><span id="freeCount"></span></span
+            <span class="key"
+              ><i id="firstKey"></i><span id="freeCount"></span></span
             ><span class="key"
-              ><i class="allocated"></i><span id="busyCount"></span></span
+              ><i id="secondKey" class="allocated"></i
+              ><span id="busyCount"></span></span
             ><span class="key" id="other"
-              ><i class="held"></i>Unavailable / unknown</span
+              ><i class="held"></i
+              ><span id="otherCount">Unavailable / unknown</span></span
             >
           </div>
-          <div class="copyActions">
+          <div class="copyActions" id="copies">
             <button id="copy"></button>
             <button id="copyScheduler"></button>
           </div>
         </div>
       </section>
-      <footer hidden>
+      <footer id="footer" hidden>
         <span class="flex note" id="definition"></span><span id="source"></span>
       </footer>
     </main>
     <script src="/history.js"></script>
+    <script src="/diagnostics.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

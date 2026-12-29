@@ -12,6 +12,8 @@ const art = {
   copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/>',
   arrow: '<path d="m6 9 6 6 6-6"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/>',
+  active: '<path d="M2 12h5l4-9 4 18 3-9h4"/>',
+  quiet: '<path d="M5 12h14"/>',
 };
 const icon = (name, size = 17) =>
   '<svg aria-hidden="true" width="' +
@@ -27,6 +29,52 @@ const esc = (s) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+const pageSize = 50;
+const pages = new Map();
+function pageRows(id, rows, repaint, focus = -1) {
+  const nav = $(id + "Pager");
+  const last = Math.max(0, Math.ceil(rows.length / pageSize) - 1);
+  const page =
+    focus < 0
+      ? Math.min(last, pages.get(id) || 0)
+      : Math.floor(focus / pageSize);
+  pages.set(id, page);
+  nav.hidden = !last;
+  if (!last) return rows;
+  if (!nav.children.length) {
+    nav.innerHTML = `<button aria-controls="${id}">Previous</button>
+      <span role="status"></span><button aria-controls="${id}">Next</button>`;
+  }
+  const [back, label, next] = nav.children;
+  const start = page * pageSize;
+  const stop = Math.min(rows.length, start + pageSize);
+  const range = `${start + 1}–${stop} of ${rows.length}`;
+  if (label.textContent !== range) label.textContent = range;
+  for (const [button, target] of [
+    [back, page - 1],
+    [next, page + 1],
+  ]) {
+    const disabled = target < 0 || target > last;
+    // Keep focus at the end of the range for keyboard navigation.
+    if (disabled) button.setAttribute("aria-disabled", "true");
+    else button.removeAttribute("aria-disabled");
+    button.onclick = () => {
+      if (disabled) return;
+      button.focus?.({ preventScroll: true });
+      pages.set(id, target);
+      $(id).scrollTop = 0;
+      repaint();
+    };
+  }
+  return rows.slice(start, stop);
+}
+const markup = new WeakMap();
+function update(id, html) {
+  const el = $(id);
+  if (markup.get(el) === html) return;
+  el.innerHTML = html;
+  markup.set(el, html);
+}
 let data = null,
   filter = "all",
   started = 0,
@@ -35,6 +83,12 @@ let data = null,
   received = 0,
   complete = null,
   settled = new Set(),
+  renderedCluster,
+  renderedDirect,
+  renderedStale = false,
+  nextAge = Infinity,
+  sampleDeadline = Infinity,
+  clockOffset = 0,
   timer;
 const opened = new Set(),
   strays = new Map(),
@@ -50,23 +104,32 @@ $("logo").innerHTML = icon("chip", 22);
 for (const [id, label] of Object.entries(copyLabels))
   $(id).innerHTML = icon("copy", 15) + label;
 $("reload").innerHTML = icon("reload", 16) + "Refresh";
-$("definition").innerHTML =
-  icon("info", 15) +
-  "Free GPUs are unreserved on schedulable nodes. Select a node for device details.";
 const excluded = (r) => r.shared || r.uncertain;
 const fullyFree = (r) => r.free > 0 && r.free === r.total;
 const full = (r) => r.total > 0 && !excluded(r) && r.allocated >= r.total;
 const missing = (r) =>
   r.reason || excluded(r) ? 0 : r.total - r.free - r.allocated;
-const provisional = (r) => r.provisional || r.jobs.some((j) => j.recent);
+const provisional = (r) => r.provisional || r.jobs?.some((j) => j.recent);
 const gpuNodes = () => data.nodes.filter((r) => r.total && !excluded(r));
 const outOfDate = () =>
   Date.now() - received > Math.max(120, Number($("interval").value) * 2) * 1000;
+// Explicit DCGM timestamps use a tighter limit than the dashboard refresh
+// interval. Recheck on copy as well as on the next visible timer tick.
+function sampleExpired(d) {
+  if (d.stale) return true;
+  if (d.sampleAt == null) return false;
+  const expires = d.sampleAt * 1000 + clockOffset + 90000;
+  if (!Number.isFinite(expires) || Date.now() > expires) return true;
+  sampleDeadline = Math.min(sampleDeadline, expires);
+  return false;
+}
 const verified = (n) =>
   n.verified &&
+  !n.stale &&
   !n.pending &&
   n.cachedAt == null &&
   !provisional(n) &&
+  !n.devices.some(sampleExpired) &&
   !outOfDate();
 const warningKey = (cluster, node) => JSON.stringify([cluster, node]);
 const warnings = (n) => strays.get(warningKey(data.cluster, n.name));
@@ -74,7 +137,9 @@ const warned = (n, d) => warnings(n)?.get(d.id)?.active;
 const hasWarning = (n) =>
   [...(warnings(n)?.values() ?? [])].some((d) => d.active);
 const safeCapacity = () =>
-  gpuNodes().filter((n) => n.free > 0 && !hasWarning(n));
+  data.standalone || outOfDate()
+    ? []
+    : gpuNodes().filter((n) => n.free > 0 && !n.stale && !hasWarning(n));
 const verifiedFree = (n) =>
   verified(n) ? n.devices.filter((d) => d.state === "free").length : 0;
 const copyable = (scheduler) =>
@@ -96,13 +161,15 @@ const names = {
   allocated: "Allocated",
   held: "Unavailable",
   unknown: "Unverified",
+  active: "Active",
+  quiet: "Quiet",
 };
 function status() {
   if (!data) {
     $("sync").textContent = error ? "Unavailable" : "Connecting…";
     $("loading").textContent = error
-      ? "GPUpeek could not read the cluster. The terminal it runs in shows why. Select Refresh to try again."
-      : "Reading cluster inventory…";
+      ? "GPUpeek could not read the inventory. Check the terminal, then select Refresh to try again."
+      : "Reading GPU inventory…";
     return;
   }
   const t = new Date(data.time),
@@ -121,10 +188,12 @@ function status() {
     }) +
     " · " +
     tm;
-  $("sync").innerHTML =
+  update(
+    "sync",
     "<i></i>" +
-    (stale ? "Last read · " + stamp : "Updated " + tm) +
-    (data.partial ? " · reading devices…" : "");
+      (stale ? "Last read · " + stamp : "Updated " + tm) +
+      (data.partial ? " · reading devices…" : ""),
+  );
   const alerts = [],
     notes = [];
   if (error)
@@ -135,13 +204,25 @@ function status() {
     alerts.push(
       "This reading is out of date." +
         (pending
-          ? " Checking the cluster…"
-          : " Refresh to check current capacity."),
+          ? " Checking for new readings…"
+          : " Refresh to get the latest readings."),
     );
   if (data.unsaved)
     notes.push(
       "This reading was not saved to the history file. The terminal GPUpeek runs in shows why.",
     );
+  $("alert").textContent = alerts.join(" ");
+  if (data.standalone) {
+    const failed = data.nodes.filter((n) => !n.pending && !n.ready);
+    if (failed.length)
+      notes.push(
+        "No current readings from " +
+          list(failed) +
+          ". Expand the node for details.",
+      );
+    $("notice").textContent = notes.join("\n");
+    return;
+  }
   if (data.waiting)
     notes.push(
       "Unscheduled pods are requesting " +
@@ -190,17 +271,110 @@ function status() {
         list(unclear) +
         " to see why.",
     );
-  $("alert").textContent = alerts.join(" ");
   $("notice").textContent = notes.join("\n");
+}
+function configureView() {
+  const direct = !!data.standalone;
+  if (renderedCluster === data.cluster && renderedDirect === direct) return;
+  renderedCluster = data.cluster;
+  renderedDirect = direct;
+  pages.clear();
+  filter = "all";
+  $("jobSearch").value = $("nodeSearch").value = "";
+  const cluster = direct ? "Direct DCGM" : data.cluster;
+  update("cluster", icon("cluster", 16) + "<span>" + esc(cluster) + "</span>");
+  $("cluster").title = cluster;
+  document.title = cluster + " · GPUpeek";
+  $("pageTitle").textContent = direct ? "GPU activity" : "GPU availability";
+  $("finder").hidden = $("workloads").hidden = $("copies").hidden = direct;
+  $("statusLabel").textContent = direct ? "Exporter" : "Status";
+  $("deviceLabel").textContent = direct ? "GPU activity" : "GPU allocation";
+  $("countLabel").textContent = direct ? "Active / total" : "Free / total";
+  $("firstKey").className = direct ? "active" : "";
+  $("secondKey").className = direct ? "quiet" : "allocated";
+  $("otherCount").textContent = direct ? "Unknown" : "Unavailable / unknown";
+  const labels = direct
+    ? ["All nodes", "Has active GPUs", "Has quiet GPUs"]
+    : ["All nodes", "Has free GPUs", "Fully allocated"];
+  document.querySelectorAll("[data-filter]").forEach((b, i) => {
+    b.textContent = labels[i];
+    b.setAttribute("aria-pressed", i === 0);
+  });
+  update(
+    "definition",
+    icon("info", 15) +
+      (direct
+        ? "Quiet means 0% utilization. DCGM alone cannot confirm availability."
+        : "Free GPUs are unreserved on schedulable nodes. Select a node for device details."),
+  );
 }
 function render() {
   $("loading").hidden = true;
-  for (const el of document.querySelectorAll("main > section, main > footer"))
-    el.hidden = false;
-  $("cluster").innerHTML =
-    icon("cluster", 16) + "<span>" + esc(data.cluster) + "</span>";
-  $("cluster").title = data.cluster;
-  document.title = data.cluster + " · GPUpeek";
+  $("summary").hidden = $("inventory").hidden = $("footer").hidden = false;
+  configureView();
+  renderedStale = outOfDate();
+  nextAge = Infinity;
+  sampleDeadline = Infinity;
+  if (data.standalone) renderTelemetry();
+  else {
+    renderSummary();
+    renderCapacity();
+    workloads();
+  }
+  drawRows();
+  status();
+  window.renderDiagnostics?.(data);
+}
+function renderTelemetry() {
+  let total = 0,
+    reporting = 0,
+    active = 0,
+    quiet = 0,
+    utilization = 0;
+  const models = new Set();
+  for (const node of data.nodes) {
+    if (node.ready && !node.pending && node.cachedAt == null && !renderedStale)
+      reporting++;
+    if (node.model && node.devices.length) models.add(node.model);
+    for (const d of node.devices) {
+      total++;
+      const state = deviceState(node, d);
+      if (state === "active") active++;
+      if (state === "quiet") quiet++;
+      if (state !== "unknown") utilization += d.util;
+    }
+  }
+  const known = active + quiet;
+  const unknown = total - known;
+  $("specs").textContent = [
+    ...models,
+    "Activity only · quiet GPUs may still be reserved",
+  ].join(" · ");
+  const segments = Math.min(total, 32);
+  const bar = Array.from({ length: segments }, (_, index) => {
+    const i = ((index + 0.5) * total) / segments;
+    return `<i class="${i < active ? "active" : i < known ? "quiet" : "held"}"></i>`;
+  }).join("");
+  update(
+    "summary",
+    `
+    <div class="stat"><div class="statlabel">${icon("chip")} Active GPUs</div>
+    <div class="kpi">${known ? active : "—"} <small>/ ${total}</small>${known ? `<span class="percent quiet">${quiet} quiet</span>` : ""}</div>
+    <div class="bar" role="img" aria-label="${active} active, ${quiet} quiet, ${unknown} unknown">${bar}</div></div>
+    <div class="stat"><div class="statlabel">${icon("server")} Reporting nodes</div>
+    <div class="kpi">${reporting} <small>/ ${data.nodes.length}</small></div>
+    <div class="sub">${countLabel(data.nodes.length, "exporter")} configured</div></div>
+    <div class="stat"><div class="statlabel">${icon("active")} Mean utilization</div>
+    <div class="kpi">${known ? Math.round((utilization * 100) / known) + "%" : "—"}</div>
+    <div class="sub">Across ${known} of ${gpus(total)}</div></div>`,
+  );
+  $("freeCount").textContent = active + " active";
+  $("busyCount").textContent = quiet + " quiet";
+  $("other").hidden = !unknown;
+  $("otherCount").textContent = unknown + " unknown";
+  $("source").textContent = "NVIDIA DCGM Exporter";
+}
+function renderSummary() {
   const nodes = data.nodes,
     total = sum("total"),
     free = sum("free"),
@@ -225,20 +399,19 @@ function render() {
       '"></i>'
     );
   }).join("");
-  $("summary").innerHTML = `
+  update(
+    "summary",
+    `
  <div class="stat"><div class="statlabel">${icon("chip")} Free GPUs</div><div class="kpi">${free} <small>/ ${total}</small> ${total ? '<span class="percent">' + Math.round((100 * free) / total) + "% free</span>" : ""}</div>
  <div class="bar" role="img" aria-label="${free} free, ${used} allocated, ${Math.max(0, total - free - used)} unavailable" title="${free} free · ${used} allocated">${bar}</div></div>
  <div class="stat"><div class="statlabel">${icon("server")} Total nodes</div><div class="kpi">${nodes.length}</div><div class="sub"><b>${ready} ready</b> · ${nodes.length - ready} not ready</div></div>
- <div class="stat"><div class="statlabel">${icon("circle")} Fully free GPU nodes</div><div class="kpi">${empty}<small>/ ${whole.length}</small></div><div class="sub">${whole.filter(full).length} fully allocated</div></div>`;
+ <div class="stat"><div class="statlabel">${icon("circle")} Fully free GPU nodes</div><div class="kpi">${empty}<small>/ ${whole.length}</small></div><div class="sub">${whole.filter(full).length} fully allocated</div></div>`,
+  );
   $("freeCount").textContent = free + " free";
   $("busyCount").textContent = used + " allocated";
   $("other").hidden = !nodes.some(
     (n) => n.total && (!verified(n) || n.reason || missing(n) > 0),
   );
-  renderCapacity();
-  workloads();
-  drawRows();
-  status();
 }
 function renderCapacity() {
   const whole = gpuNodes();
@@ -298,36 +471,49 @@ function drawFinder() {
     ? "Uses Kubernetes reservations. Device indices and activity may be unverified."
     : "Requires a current, confirmed device mapping. Choose Scheduler only to use Kubernetes counts.";
   $("matches").hidden = !nodes.length;
-  const list = nodes
-    .map((n) => {
-      const checked = verifiedFree(n);
-      const source =
-        checked >= n.free
-          ? "DCGM verified"
-          : provisional(n)
-            ? "Provisional device mapping"
-            : "Scheduler only";
-      const available = scheduler ? n.free : checked;
-      return `<li><code>${esc(n.name)}</code><span>${gpus(available)} free · ${esc(n.model)} · ${source}</span>${n.taints?.length ? "<small>Toleration required for " + n.taints.map(esc).join(", ") + "</small>" : ""}</li>`;
-    })
-    .join("");
-  if ($("matches").innerHTML !== list) $("matches").innerHTML = list;
+  const rows = pageRows("matches", nodes, drawFinder).map((n) => {
+    const checked = verifiedFree(n);
+    const source =
+      checked >= n.free
+        ? "DCGM verified"
+        : provisional(n)
+          ? "Provisional device mapping"
+          : "Scheduler only";
+    const available = scheduler ? n.free : checked;
+    return `<li><code>${esc(n.name)}</code><span>${gpus(available)} free · ${esc(n.model)} · ${source}</span>${n.taints?.length ? "<small>Toleration required for " + n.taints.map(esc).join(", ") + "</small>" : ""}</li>`;
+  });
+  fill("matches", rows);
   $("copyMatches").disabled = !nodes.length;
 }
 for (const id of ["minGpus", "nodeCount", "gpuModel", "evidence"])
-  $(id).oninput = drawFinder;
+  $(id).oninput = () => {
+    pages.delete("matches");
+    $("matches").scrollTop = 0;
+    drawFinder();
+  };
 
+function elapsed(when, detailed = false) {
+  const now = Date.now();
+  const ms = Math.max(0, now - when);
+  const unit = ms < 60000 && detailed ? 1000 : ms < 3600000 ? 60000 : 3600000;
+  nextAge = Math.min(nextAge, now + unit - (ms % unit));
+  if (!detailed && ms < 60000) return "less than 1 min ago";
+  return (
+    Math.floor(ms / unit) +
+    (unit === 1000 ? " s" : unit === 60000 ? " min" : " hr") +
+    " ago"
+  );
+}
+// Anchor server timestamps to retrieval age, even on a computer with a different clock.
+function ageAt(ts) {
+  return elapsed(clockOffset + ts * 1000, true);
+}
 function cachedAge(n) {
   const reading = n.cachedAt ?? (outOfDate() ? received : null);
+  if (reading == null && !data.standalone && n.devices.some(sampleExpired))
+    return "Sample expired";
   if (reading == null || !n.devices.length) return "";
-  const seconds = Math.max(0, Math.floor((Date.now() - reading) / 1000));
-  const age =
-    seconds < 60
-      ? "less than 1 min"
-      : seconds < 3600
-        ? Math.floor(seconds / 60) + " min"
-        : Math.floor(seconds / 3600) + " hr";
-  return "Cached · " + age + " ago";
+  return "Cached · " + elapsed(reading);
 }
 const gib = (v) => (v == null ? "—" : (v / 2 ** 30).toFixed(1));
 const mem = (v) =>
@@ -356,7 +542,9 @@ function userCell(j) {
 }
 function podCell(j) {
   if (!j) return "—";
-  const [namespace, name] = j.pod.split("/");
+  const [namespace, name] = j.pod.includes("/")
+    ? j.pod.split("/")
+    : ["", j.pod];
   return (
     '<span class="podname">' +
     esc(name) +
@@ -395,7 +583,7 @@ function meter(n, j, d) {
 const drawn = {};
 // Replace only the rows that changed. Selected text, focus and half a click survive in the others.
 function fill(id, rows, nothing) {
-  if (!rows.length) rows = ['<p class="empty">' + nothing + "</p>"];
+  if (!rows.length && nothing) rows = ['<p class="empty">' + nothing + "</p>"];
   const old = drawn[id] ?? [];
   if (old.length !== rows.length) $(id).innerHTML = rows.join("");
   else {
@@ -419,21 +607,32 @@ function workloads() {
   ];
   $("jobTotal").textContent =
     all.length + " pod" + (all.length === 1 ? "" : "s");
+  const query = $("jobSearch").value.trim().toLowerCase();
+  $("jobTools").hidden = all.length <= pageSize && !query;
+  const matching = query
+    ? all.filter(({ node, job }) =>
+        [node.name, job.pod, job.user].some((value) =>
+          value?.toLowerCase().includes(query),
+        ),
+      )
+    : all;
   $("capacity").textContent =
     caps.length === 1 ? mem(caps[0]) + " per GPU" : "Device memory in GiB";
-  $("jobHeader").hidden = !all.length;
-  if (all.length) $("jobTable").setAttribute("role", "table");
+  $("jobHeader").hidden = !matching.length;
+  if (matching.length) $("jobTable").setAttribute("role", "table");
   else $("jobTable").removeAttribute("role");
   fill(
     "jobRows",
-    all.map(({ node: n, job: j }) => {
+    pageRows("jobRows", matching, workloads).map(({ node: n, job: j }) => {
       const ds = n.devices.filter((d) => d.pod === j.pod);
       const age = cachedAge(n);
       return `<div class="workgrid workrow" role="row"><div role="cell"><code>${esc(n.name)}</code></div><div role="cell">${userCell(j)}</div><div role="cell">${podCell(j)}<small>Service account · ${esc(j.account || "Unknown")}</small></div><div role="cell">${ds.length && !provisional(n) ? '<div class="memlist">' + ds.map((d) => meter(n, j, d)).join("") + "</div>" + (age ? '<small class="metricAge">' + age + "</small>" : "") : '<span class="sub">' + j.count + " requested · " + (n.shared ? "MIG or time-sliced GPU" : n.uncertain ? "whole-GPU capacity uncertain" : provisional(n) ? "device mapping provisional" : n.pending ? "reading devices…" : "GPU IDs unverified") + "</span>"}</div></div>`;
     }),
-    data.nodes.some((r) => r.shared)
-      ? "No pods currently reserve whole GPUs. MIG and time-sliced units in use are not counted."
-      : "No pods currently reserve GPUs.",
+    query
+      ? "No workloads match your search."
+      : data.nodes.some((r) => r.shared)
+        ? "No pods currently reserve whole GPUs. MIG and time-sliced units in use are not counted."
+        : "No pods currently reserve GPUs.",
   );
   $("jobNote").hidden = !all.length;
   const idle = data.nodes
@@ -466,38 +665,52 @@ function workloads() {
       data.identity.keys.join(", ")
     : "No pod annotation or label keys reported.";
 }
+$("jobSearch").oninput = () => {
+  pages.delete("jobRows");
+  workloads();
+};
 function detail(r) {
+  const direct = data.standalone;
   const age = cachedAge(r);
   const fmt = (v, fn) => (v == null ? "—" : fn(v));
   const cols = [
     "Device",
-    "Allocation",
-    "Submitted by",
+    direct ? "Activity" : "Allocation",
+    ...(direct ? [] : ["Submitted by"]),
     "Pod / namespace",
     "GPU memory used",
     "Utilization",
     "Temp.",
     "Power",
     "NVLink",
-    "Container UID",
+    ...(direct ? [] : ["Container UID"]),
   ];
   const rows = r.devices
     .map((d) => {
-      const j = r.jobs.find((j) => j.pod === d.pod);
+      const j = r.jobs?.find((j) => j.pod === d.pod);
       const uid = j?.runtime?.[d.container];
       const pct = memoryPercent(d);
       const cells = [
-        "GPU " + d.id,
-        deviceLabel(r, d) + badge(r, j, d, "small"),
-        userCell(j),
-        j
-          ? podCell(j) +
-            "<small>Service account · " +
-            esc(j.account || "Unknown") +
-            "</small>"
-          : deviceState(r, d) === "unknown"
-            ? "Unverified"
-            : "—",
+        "GPU " +
+          esc(d.id) +
+          (d.sampleAt == null
+            ? ""
+            : "<small>Sampled " + ageAt(d.sampleAt) + "</small>"),
+        (!direct && age ? "Unverified" : deviceLabel(r, d)) +
+          badge(r, j, d, "small"),
+        ...(direct ? [] : [userCell(j)]),
+        direct
+          ? d.pod
+            ? podCell(d)
+            : "—"
+          : j
+            ? podCell(j) +
+              "<small>Service account · " +
+              esc(j.account || "Unknown") +
+              "</small>"
+            : deviceState(r, d) === "unknown"
+              ? "Unverified"
+              : "—",
         esc(mem(d.used)) +
           ' <span class="muted">/ ' +
           esc(mem(d.capacity)) +
@@ -509,7 +722,7 @@ function detail(r) {
         fmt(d.temperature, (x) => x + " °C"),
         fmt(d.watts, (x) => Math.round(x) + " W"),
         fmt(d.nvlink, (x) => (x / 1e9).toFixed(1) + " GB/s"),
-        uid == null ? "—" : esc(uid),
+        ...(direct ? [] : [uid == null ? "—" : esc(uid)]),
       ];
       return (
         "<tr>" +
@@ -519,7 +732,9 @@ function detail(r) {
               '<td data-label="' +
               cols[i] +
               '" class="' +
-              ([2, 3].includes(i) ? "wraptext" : "") +
+              (cols[i] === "Submitted by" || cols[i] === "Pod / namespace"
+                ? "wraptext"
+                : "") +
               '">' +
               v +
               "</td>",
@@ -530,8 +745,14 @@ function detail(r) {
     })
     .join("");
   return (
-    '<div class="detail">' +
-    (!verified(r)
+    (direct ? '<div class="detail telemetry">' : '<div class="detail">') +
+    (r.readAt == null
+      ? ""
+      : "<p>Exporter read " +
+        ageAt(r.readAt) +
+        (direct && r.model ? " · " + esc(r.model) : "") +
+        "</p>") +
+    (!direct && !verified(r)
       ? "<p>" +
         esc(r.model) +
         " · " +
@@ -541,7 +762,7 @@ function detail(r) {
           (r.shared ? "Slices not counted" : "No GPU requests")) +
         "</p>"
       : "") +
-    (r.uncertain
+    (!direct && r.uncertain
       ? "<p>Kubernetes reports " +
         esc(r.allocatable ?? r.total) +
         " allocatable GPU units" +
@@ -576,22 +797,38 @@ function deviceState(n, d) {
   return excluded(n) ||
     provisional(n) ||
     n.pending ||
-    cachedAge(n) ||
-    !names[d.state]
+    n.stale ||
+    sampleExpired(d) ||
+    d.conflict ||
+    d.mig ||
+    n.cachedAt != null ||
+    outOfDate() ||
+    (data.standalone
+      ? !["active", "quiet"].includes(d.state)
+      : !Object.hasOwn(names, d.state))
     ? "unknown"
     : d.state;
 }
 function deviceLabel(n, d) {
-  return provisional(n) ? "Provisional" : names[deviceState(n, d)];
+  const state = deviceState(n, d);
+  return data.standalone && state === "unknown"
+    ? "Unknown"
+    : provisional(n)
+      ? "Provisional"
+      : names[state];
 }
 function gpuTitle(n, d) {
-  const j = n.jobs.find((j) => j.pod === d.pod);
+  const j = n.jobs?.find((j) => j.pod === d.pod);
   return esc(
     [
       "GPU " + d.id,
       deviceLabel(n, d),
       warned(n, d) ? "Activity without a pod" : "",
-      j ? (j.user || "Unknown user") + " · " + j.pod : "",
+      data.standalone
+        ? d.pod
+        : j
+          ? (j.user || "Unknown user") + " · " + j.pod
+          : "",
       mem(d.used) + " / " + mem(d.capacity),
     ]
       .filter(Boolean)
@@ -599,63 +836,118 @@ function gpuTitle(n, d) {
   );
 }
 function drawRows() {
-  const focused = document.activeElement?.dataset.node;
-  const visible = data.nodes.filter(
-    (n) =>
-      filter === "all" ||
-      (filter === "free" ? !excluded(n) && n.free > 0 : full(n)),
-  );
+  const direct = data.standalone;
+  const focused = document.activeElement?.dataset?.node;
+  const query = $("nodeSearch").value.trim().toLowerCase();
+  $("nodeTools").hidden = data.nodes.length <= pageSize && !query;
+  const visible = data.nodes.filter((n) => {
+    if (
+      query &&
+      ![n.name, n.model].some((value) =>
+        value?.toLowerCase().includes(query),
+      ) &&
+      !n.jobs?.some((j) => j.pod.toLowerCase().includes(query)) &&
+      !n.devices.some((d) => d.pod?.toLowerCase().includes(query))
+    )
+      return false;
+    if (filter === "all") return true;
+    if (direct)
+      return n.devices.some(
+        (d) => deviceState(n, d) === (filter === "free" ? "active" : "quiet"),
+      );
+    return filter === "free" ? !excluded(n) && n.free > 0 : full(n);
+  });
+  const focus = focused ? visible.findIndex((n) => n.name === focused) : -1;
   fill(
     "nodes",
-    visible.map((n) => {
+    pageRows("nodes", visible, drawRows, focus).map((n) => {
       const open = opened.has(n.name);
       const age = cachedAge(n);
-      const state = n.shared
-        ? "Slices not counted"
-        : n.uncertain
-          ? "Whole GPUs not counted"
-          : provisional(n)
-            ? "Device mapping provisional"
-            : age
-              ? age
-              : !n.total && !n.devices.length
-                ? "No devices"
-                : n.pending
-                  ? "Reading devices…"
-                  : "IDs unverified";
-      const chips = n.devices.some((d) => deviceState(n, d) !== "unknown")
+      const state = direct
+        ? age || (n.pending ? "Reading devices…" : "No readings")
+        : n.shared
+          ? "Slices not counted"
+          : n.uncertain
+            ? "Whole GPUs not counted"
+            : provisional(n)
+              ? "Device mapping provisional"
+              : age
+                ? age
+                : !n.total && !n.devices.length
+                  ? "No devices"
+                  : n.pending
+                    ? "Reading devices…"
+                    : "IDs unverified";
+      const chips = (
+        direct
+          ? n.devices.length && !age
+          : !age && n.devices.some((d) => deviceState(n, d) !== "unknown")
+      )
         ? n.devices
             .map((d) => {
               const style = deviceState(n, d);
               const label = deviceLabel(n, d);
-              const symbol = warned(n, d)
-                ? "info"
-                : style === "free"
-                  ? "check"
-                  : style === "allocated"
-                    ? "lock"
-                    : "info";
-              return `<span class="gpu ${style}" aria-label="GPU ${d.id} ${label}" title="${gpuTitle(n, d)}">${icon(symbol, 14)}GPU ${d.id}</span>`;
+              const symbol =
+                direct && style !== "unknown"
+                  ? style
+                  : warned(n, d)
+                    ? "info"
+                    : style === "free"
+                      ? "check"
+                      : style === "allocated"
+                        ? "lock"
+                        : "info";
+              return `<span class="gpu ${style}" aria-label="GPU ${esc(d.id)} ${label}" title="${gpuTitle(n, d)}">${icon(symbol, 14)}GPU ${esc(d.id)}</span>`;
             })
             .join("")
         : '<span class="sub">' + state + "</span>";
       const lost =
-        missing(n) > 0
+        !direct && missing(n) > 0
           ? '<span class="sub">' +
             missing(n) +
             " of " +
             n.total +
             " not allocatable</span>"
           : "";
-      return `<div class="item"><button class="grid row" data-node="${esc(n.name)}" aria-expanded="${open}"><span class="flex node">${icon("server", 18)}${esc(n.name)}</span><span class="health ${n.reason ? "bad" : ""}"><i></i>${esc(n.reason || "Ready")}</span><span class="devices">${chips}${lost}</span><span class="count align" aria-label="${excluded(n) ? "Not counted" : n.free + " of " + gpus(n.total) + " free"}">${excluded(n) ? "—" : `<strong class="${n.free ? "yes" : ""}">${n.free}</strong> / ${n.total}`}</span><span class="arrow">${icon("arrow")}</span></button>${open ? detail(n) : ""}</div>`;
+      const problem = direct
+        ? n.pending
+          ? "Reading"
+          : age
+            ? "Cached"
+            : !n.ready
+              ? "Offline"
+              : ""
+        : n.reason;
+      const total = direct ? n.devices.length : n.total;
+      const value = direct
+        ? n.devices.filter((d) => deviceState(n, d) === "active").length
+        : n.free;
+      const unknown = direct
+        ? !n.devices.some((d) => deviceState(n, d) !== "unknown")
+        : excluded(n);
+      const count = unknown
+        ? "—"
+        : `<strong class="${!direct && value ? "yes" : ""}">${value}</strong> / ${total}`;
+      const label = unknown
+        ? direct
+          ? "Activity unknown"
+          : "Not counted"
+        : `${value} of ${gpus(total)} ${direct ? "active" : "free"}`;
+      return `<div class="item"><button class="grid row" data-node="${esc(n.name)}" aria-expanded="${open}"><span class="flex node">${icon("server", 18)}${esc(n.name)}</span><span class="health ${problem ? "bad" : ""}"><i></i>${esc(problem || (direct ? "Reporting" : "Ready"))}</span><span class="devices">${chips}${lost}</span><span class="count align" aria-label="${label}">${count}</span><span class="arrow">${icon("arrow")}</span></button>${open ? detail(n) : ""}</div>`;
     }),
-    "No nodes match this filter.",
+    query
+      ? "No nodes match this search and filter."
+      : "No nodes match this filter.",
   );
   if (focused && document.activeElement?.dataset.node !== focused)
     document
       .querySelector('[data-node="' + CSS.escape(focused) + '"]')
       ?.focus({ preventScroll: true });
 }
+$("nodeSearch").oninput = () => {
+  pages.delete("nodes");
+  drawRows();
+};
 $("nodes").onclick = (e) => {
   const b = e.target.closest("button");
   if (!b) return;
@@ -668,6 +960,7 @@ $("nodes").onclick = (e) => {
 document.querySelectorAll("[data-filter]").forEach(
   (b) =>
     (b.onclick = () => {
+      pages.delete("nodes");
       filter = b.dataset.filter;
       document
         .querySelectorAll("[data-filter]")
@@ -698,17 +991,21 @@ function schedule() {
   if (secs && !document.hidden)
     timer = setTimeout(
       refresh,
-      Math.max(10000, started + secs * 1000 - Date.now()),
+      Math.max(10000, (error ? started : received) + secs * 1000 - Date.now()),
     );
 }
 // Wait for sustained activity so a recently released GPU does not cause a warning.
 function findStrays(next) {
-  const now = Date.parse(next.time);
+  if (next.standalone) return;
   for (const n of next.nodes) {
     if (n.pending || !n.verified || provisional(n) || excluded(n)) continue;
     const key = warningKey(next.cluster, n.name);
     const readings = strays.get(key) ?? new Map();
     for (const d of n.devices) {
+      if (sampleExpired(d) || d.conflict || d.mig) continue;
+      const observed = d.sampleAt ?? n.readAt;
+      const now = observed == null ? Date.parse(next.time) : observed * 1000;
+      if (readings.get(d.id)?.uuid !== d.uuid) readings.delete(d.id);
       const old = readings.get(d.id);
       if (old && now <= old.seen) continue;
       const active = d.util >= 0.05 || d.used > 2 ** 30;
@@ -716,6 +1013,7 @@ function findStrays(next) {
         const since =
           old?.since != null && now - old.seen < 900000 ? old.since : now;
         readings.set(d.id, {
+          uuid: d.uuid,
           since,
           seen: now,
           active: old?.active || now - since >= 55000,
@@ -724,7 +1022,7 @@ function findStrays(next) {
         d.state === "allocated" ||
         (!active && d.util != null && d.used != null)
       ) {
-        if (old) readings.set(d.id, { seen: now, active: false });
+        if (old) readings.set(d.id, { uuid: d.uuid, seen: now, active: false });
       }
     }
     if (readings.size) strays.set(key, readings);
@@ -758,7 +1056,8 @@ function keepDevices(next, observedAt) {
     if (!old) return n;
     const previous = old.node;
     const sameUnits =
-      previous.total === n.total && previous.allocatable === n.allocatable;
+      next.standalone ||
+      (previous.total === n.total && previous.allocatable === n.allocatable);
     if (sameUnits && (previous.shared || previous.uncertain)) {
       n = {
         ...n,
@@ -771,13 +1070,14 @@ function keepDevices(next, observedAt) {
     if (
       !sameUnits ||
       provisional(n) ||
-      reservations(previous) !== reservations(n)
+      (!next.standalone && reservations(previous) !== reservations(n))
     )
       return n;
     return {
       ...n,
       devices: previous.devices,
       cachedAt: old.observedAt,
+      readAt: previous.readAt,
       verified: false,
       model:
         n.model === "CPU only" || n.model === "NVIDIA GPU"
@@ -817,18 +1117,52 @@ async function refresh(byUser) {
   try {
     // The first reading has at least the counts. Others follow until every exporter has answered.
     let seen = 0;
+    let revision, raw;
     do {
+      const headers = {};
+      if (!seen)
+        headers["X-GPUpeek-Interval"] = byUser
+          ? "manual"
+          : $("interval").value || "60";
+      else if (revision) headers["X-GPUpeek-Revision"] = revision;
       const res = await fetch("/status?seen=" + seen, {
+        headers,
         cache: "no-store",
         signal: AbortSignal.timeout(180000),
       });
       if (!res.ok) throw Error();
       const next = await res.json();
       if (!Array.isArray(next.nodes)) throw Error();
+      // Deltas apply only to raw rows from this refresh. Display-only cached
+      // devices must never become verified readings in a later frame.
+      if (next.delta) {
+        if (
+          !raw ||
+          !seen ||
+          !next.partial ||
+          next.time !== data.time ||
+          next.cluster !== data.cluster ||
+          !Array.isArray(next.order)
+        )
+          throw Error();
+        for (const row of next.nodes) raw.set(row.name, row);
+        next.nodes = next.order.map((name) => raw.get(name));
+        if (next.nodes.some((n) => !n)) throw Error();
+      } else if (next.partial) {
+        raw = new Map(next.nodes.map((n) => [n.name, n]));
+      }
+      revision = res.headers?.get("X-GPUpeek-Revision");
       const sameReading =
         next.time === data?.time && next.cluster === data?.cluster;
-      // Partial responses share one timestamp. Base the age on when the first request began.
-      if (!sameReading) received = started;
+      // A shared automatic reading may predate this tab. The request
+      // duration also counts if this computer slept during the refresh.
+      const age = Number(res.headers?.get("X-GPUpeek-Age"));
+      const stamp =
+        Number.isFinite(age) && age > 0
+          ? Math.min(started, Date.now() - age * 1000)
+          : started;
+      received = sameReading ? Math.min(received, stamp) : stamp;
+      clockOffset = received - Date.parse(next.time);
       findStrays(next);
       keepDevices(next, received);
       if (!next.partial) complete = next;
@@ -840,15 +1174,18 @@ async function refresh(byUser) {
       render();
       seen = next.partial;
     } while (seen);
-    window.renderHistory?.(data.cluster);
+    window.renderHistory?.(
+      data.cluster,
+      !!data.standalone,
+      data.historyEnabled,
+    );
     if (byUser)
       $("said").textContent =
         $("sync").textContent +
         ". " +
-        sum("free") +
-        " of " +
-        gpus(sum("total")) +
-        " free.";
+        (data.standalone
+          ? $("summary").textContent
+          : sum("free") + " of " + gpus(sum("total")) + " free.");
   } catch {
     error = true;
     if (data?.partial) dropPartial();
@@ -876,17 +1213,24 @@ $("interval").onchange = () => {
   if (data) render();
   schedule();
 };
-setInterval(() => {
-  if (data) render();
-  else status();
-}, 15000);
+function checkAges() {
+  if (!data || document.hidden) return;
+  if (outOfDate() !== renderedStale || Date.now() > sampleDeadline) render();
+  else if (Date.now() >= nextAge) {
+    nextAge = Infinity;
+    drawRows();
+    if (!data.standalone) workloads();
+  }
+}
+setInterval(checkAges, 15000);
 document.addEventListener("visibilitychange", () => {
+  checkAges();
   if (
     !document.hidden &&
     Number($("interval").value) &&
     (!data || Date.now() - received >= Number($("interval").value) * 1000)
   )
     refresh();
-  else schedule();
+  else if (!pending) schedule();
 });
 refresh();

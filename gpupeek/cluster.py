@@ -15,14 +15,15 @@ import tempfile
 import time
 from collections import Counter
 from pathlib import Path
+from time import perf_counter
 from urllib.parse import urlencode
 
-from . import dcgm
+from . import dcgm, endpoints, scrape
 from .identity import attribution, audit_index, audit_status
 
 GPU = "nvidia.com/gpu"
 WAIT = 15  # Seconds for kubectl proxy to start, and for each exporter on a fast connection
-MAX_REPLY = 8 * 2**20
+MAX_REPLY = scrape.MAX_REPLY
 READY = r"Starting to serve on .*?(\d*)\n"  # From kubectl proxy. The number is a loopback port.
 # Runs kubectl while GPUpeek holds the other end of a pipe. The system closes that however GPUpeek
 # ends, even by kill -9. kubectl can be a wrapper script or a Windows shim, so everything it started
@@ -181,22 +182,27 @@ def fetch(gate, path, timeout):
     with contextlib.closing(Connection(address, timeout)) as client:
         # kubectl before 1.21 sends our Host to the server, where it can lead to another backend.
         # It fills in an empty one. A browser never sends that, so the gateway accepts no other.
-        client.request("GET", key + path, headers={"Host": ""})
-        reply = client.getresponse()
-        body = reply.read(MAX_REPLY + 1)
-        if len(body) > MAX_REPLY or reply.length:
-            raise ValueError("Reply is too long or was cut off")
-        return reply.status, body.decode()
+        client.request("GET", key + path, headers={"Host": "", **scrape.HEADERS})
+        with client.getresponse() as reply:
+            return reply.status, scrape.text(reply, MAX_REPLY)
 
 
-def metrics(gate, hosts, meta, port, timeout, stalled):
+def metrics(gate, hosts, meta, port, timeout, stalled, health=None):
     """Return the devices of one node, or a reason why there are none."""
     if len(stalled) > 12:
         # So many failures have one cause. Do not wait the full time for each.
         timeout = min(timeout, max(4, timeout // 4))
     pod = f"{meta['name']}:{port}"
     # Some exporters use TLS, as in the CloudWatch add-on for EKS. They answer plain HTTP with 400.
-    for target in (pod, "https:" + pod):
+    prefer_tls = bool(health and health.tls)
+    started = perf_counter()
+    for tls in (prefer_tls, not prefer_tls):
+        if tls != prefer_tls:
+            # Protocol fallback shares the first request's deadline.
+            timeout -= perf_counter() - started
+            if timeout <= 0:
+                return [], "No time left to retry the exporter."
+        target = "https:" + pod if tls else pod
         path = f"/api/v1/namespaces/{meta['namespace']}/pods/{target}/proxy/metrics"
         try:
             status, text = fetch(gate, path, timeout)
@@ -204,14 +210,18 @@ def metrics(gate, hosts, meta, port, timeout, stalled):
             if timeout >= WAIT:
                 stalled.append(pod)
             return [], (
-                f"No answer in {timeout} seconds. The connection to the cluster can be slow, "
+                f"No answer in {timeout:g} seconds. The connection to the cluster can be slow, "
                 f"or the control plane cannot reach port {port}."
             )
         except (OSError, http.client.HTTPException, ValueError):
             return [], "The exporter sent no complete answer."
-        if status != 400:
+        if status != 400 and not (
+            tls and status == 503 and "error trying to reach service" in text
+        ):
             break
     if status == 200:
+        if health is not None and meta.get("uid"):
+            health.tls = tls
         # Without NODE_NAME the exporter labels samples with its own hostname, the pod name.
         devices = dcgm.parse(text, *hosts, meta["name"])
         return devices, "" if devices else "The exporter has no GPU readings for this node."
@@ -238,21 +248,21 @@ def stop_if_quitting(owner):
 
 
 def telemetry(owner, context, port, exports, found):
-    """Read all exporters into `found`. Run this in a thread of the pool `owner`.
-
-    Ctrl-C interrupts only the main thread, and Python waits for pool threads before it exits, so
-    the gateway is always closed. It closes before the inner pool, which ends reads in progress.
-    """
+    """Prioritize healthy exporters, keyed by context, exporter UID and port."""
     try:
-        with cf.ThreadPoolExecutor(max_workers=32) as pool, gateway(context, port, owner) as gate:
+        with gateway(context, port, owner) as gate:
             stalled = []
+            keys = {
+                host: (context, host, meta["namespace"], meta["name"], meta.get("uid"), port)
+                for host, (_, meta, _, _) in exports.items()
+            }
 
-            def answer(host):
-                found[host] = metrics(gate, *exports[host], stalled)
+            def answer(host, timeout, health):
+                hosts, meta, port, limit = exports[host]
+                return metrics(gate, hosts, meta, port, min(limit, timeout), stalled, health)
 
-            reads = [pool.submit(answer, host) for host in exports]
-            while cf.wait(reads, 0.2).not_done:
-                stop_if_quitting(owner)
+            budget = max(target[-1] for target in exports.values())
+            scrape.parallel(keys, found, answer, budget, lambda: stop_if_quitting(owner))
     except OSError as exc:
         print(f"No telemetry from any exporter: {exc}", file=sys.stderr)
         found.update(
@@ -367,17 +377,29 @@ def inventory(n, assigned, devices, tolerate=(), note=""):
     elif not reason and not cap:
         reason = "No allocatable GPUs" if gpus else "No GPUs"
     free = 0 if reason else max(0, cap - busy)
-    models = [d.pop("model", "") for d in devices] or [""]
-    model = labels.get(GPU + ".product") or models[0] or ("NVIDIA GPU" if gpus else "CPU only")
+    model = labels.get(GPU + ".product") or next(
+        (d["model"] for d in devices if d.get("model")), ""
+    )
+    model = model or ("NVIDIA GPU" if gpus else "CPU only")
     # A reservation is a count. Only show indices when the exporter agrees on the pod.
     mapped = Counter(d["pod"] for d in devices if d["pod"])
+    uids = {j["pod"]: j.get("uid") for j in assigned}
+    for d in devices:
+        if d.get("podUid") and uids.get(d["pod"]) and d["podUid"] != uids[d["pod"]]:
+            d["stale"] = True
+            for field in dcgm.READINGS:
+                d.pop(field, None)
     if shared:
         shared_note = "GPUpeek does not assign MIG slices or time-sliced GPUs to pods."
         note = " ".join(filter(None, (shared_note, discrepancy, note)))
     elif discrepancy:
         note = " ".join(filter(None, (discrepancy, note)))
+    elif any(d.get("stale") for d in devices):
+        note = "DCGM supplied an old or invalid sample time or a different pod UID."
+    elif any(d.get("identityConflict") for d in devices):
+        note = "DCGM reports conflicting GPU UUIDs or device indices."
     elif any(d.get("conflict") for d in devices):
-        note = "DCGM names several pods or slices for one GPU."
+        note = "DCGM names several pods or slices for one GPU, or reports conflicting readings."
     elif devices and len(devices) != size:
         note = f"DCGM and Kubernetes count different numbers of GPUs: {len(devices)} and {size}."
     known = bool(size and devices and not note)
@@ -399,6 +421,8 @@ def inventory(n, assigned, devices, tolerate=(), note=""):
             d["state"] = "free" if not reason and free == size - busy else "held"
         else:
             d.update(state="unknown", pod="")
+            for field in ("container", "podUid"):
+                d.pop(field, None)
         if ambiguous:
             for field in dcgm.READINGS:
                 d.pop(field, None)
@@ -442,13 +466,20 @@ def collect(options):
 
     Readings before the last one have a number in `partial`, and `pending` on unfinished nodes.
     """
+    if getattr(options, "endpoints", None):
+        yield from endpoints.collect(options)
+        return
     context, namespace = options.context, options.exporter_namespace
     with cf.ThreadPoolExecutor(max_workers=2) as pool:
         # Finished pods hold nothing, and a cluster can keep thousands of them.
         live = {"fieldSelector": "status.phase!=Succeeded,status.phase!=Failed"}
         started = time.monotonic()
-        a, b = pool.submit(items, context, "nodes"), pool.submit(items, context, "pods", **live)
-        nodes, pods = a.result(), b.result()
+        if getattr(options, "inventory", None):
+            nodes, pods = options.inventory()
+        else:
+            a = pool.submit(items, context, "nodes")
+            b = pool.submit(items, context, "pods", **live)
+            nodes, pods = a.result(), b.result()
         wait = patience(time.monotonic() - started)
         hosts = {n["metadata"]["name"]: host_names(n) for n in nodes}
         down = {n["metadata"]["name"] for n in nodes if blocked(n) == "Not ready"}
@@ -485,35 +516,35 @@ def collect(options):
         elif namespace:
             absent = f"No running DCGM exporter pod was found in namespace {namespace}."
 
-        found = {}
+        found = scrape.Results(options)
+        by_name = {n["metadata"]["name"]: n for n in nodes}
+        rows = {}
+        for host, n in by_name.items():
+            pending = host in exports
+            rows[host] = inventory(
+                n, jobs.get(host, []), [], options.tolerate, "" if pending else absent
+            )
+            if pending:
+                rows[host]["pending"] = True
 
-        def reading(**more):
-            rows = []
-            for n in nodes:
-                host = n["metadata"]["name"]
-                pending = host in exports and host not in found
-                devices, note = found.get(host, ([], "" if pending else absent))
-                devices = [dict(d) for d in devices]
-                row = inventory(n, jobs.get(host, []), devices, options.tolerate, note)
-                rows.append({**row, "pending": True} if pending else row)
-            return dict(
+        if exports:
+            reads = pool.submit(telemetry, pool, context, options.exporter_port, exports, found)
+            updates = scrape.updates(reads, exports, found)
+        else:
+            updates = [(None, ())]
+        for partial, changed in updates:
+            # Reuse unchanged rows across progress batches. A row is never modified after publication.
+            for host in changed:
+                devices, note = found[host]
+                row = inventory(by_name[host], jobs.get(host, []), devices, options.tolerate, note)
+                if host in found.read_at:
+                    row["readAt"] = found.read_at[host]
+                rows[host] = row
+            yield dict(
                 time=now.isoformat(timespec="seconds"),
                 cluster=context,
                 waiting=waiting,
                 identity=identity,
-                nodes=sorted(rows, key=lambda r: (-r["free"], not r["total"], r["name"])),
-                **more,
+                nodes=sorted(rows.values(), key=lambda r: (-r["free"], not r["total"], r["name"])),
+                **({"partial": partial} if partial else {}),
             )
-
-        if exports:
-            reads = pool.submit(telemetry, pool, context, options.exporter_port, exports, found)
-            yield reading(partial=1)
-            shown, number = 0, 1
-            while cf.wait([reads], 2).not_done:
-                if len(found) > shown:
-                    shown, number = len(found), number + 1
-                    yield reading(partial=number)
-            reads.result()
-            for host in exports:  # Only a mistake in GPUpeek leaves one out.
-                found.setdefault(host, ([], "GPUpeek could not read the exporter's answer."))
-        yield reading()

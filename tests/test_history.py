@@ -1,9 +1,11 @@
 import datetime as dt
+import json
 import sqlite3
 import unittest
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from gpupeek import history
 
@@ -63,6 +65,9 @@ class History(unittest.TestCase):
         )
         with closing(sqlite3.connect(self.path)) as db:
             rows = db.execute("SELECT cluster,ts FROM samples ORDER BY cluster,ts").fetchall()
+            self.assertEqual(
+                rows, db.execute("SELECT cluster,ts FROM rollups ORDER BY cluster,ts").fetchall()
+            )
         self.assertEqual(
             rows, [("archive", START), ("research", cutoff), ("research", cutoff + 30 * 86400)]
         )
@@ -235,3 +240,143 @@ class History(unittest.TestCase):
             history.dashboard(self.path, "research", 1440, START),
             dict(series=[], users=[], idle=[]),
         )
+        self.assertEqual(history.charts(self.path, "research", 15, START), [])
+        self.assertFalse(self.path.exists())
+
+    def test_upsert_and_failed_write_do_not_desynchronize_rollups(self):
+        self.record(reading(START), reading(START, util=0.25))
+        _, replacement = reading(START, util=0.99)
+        history.record(self.path, {**replacement, "partial": 4})
+        with (
+            patch.object(history, "_save_rollup", side_effect=sqlite3.OperationalError),
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            history.record(self.path, replacement)
+        got = history.charts(self.path, "research", 15, START)
+        self.assertEqual([p["utilPct"] for p in got], [25])
+        self.assertEqual(history.report(self.path)[0]["dcgm"]["utilization_pct"]["mean"], 25)
+
+    def test_chart_projection_includes_unknown_intervals_and_validates_columns(self):
+        t = START + 600
+        self.record(reading(START, util=0.5), reading(t, verified=False, devices=[]))
+        rows = history.chart_rows(self.path, "research", 15, t, columns=history.DCGM_KEYS)
+        self.assertEqual(
+            rows, [(START, 50, 25, 200), (START + 60, None, None, None), (t, None, None, None)]
+        )
+        for bad in [(), ("free", "ts"), ("ts", "payload"), ("ts", "1 FROM samples")]:
+            with self.subTest(columns=bad), self.assertRaises(ValueError):
+                history.chart_rows(self.path, "research", 15, t, columns=bad)
+        with self.assertRaises(ValueError):
+            history.charts(self.path, "research", 120, t)
+
+    def test_standalone_charts_exclude_scheduler_and_untrusted_readings(self):
+        t, snap = reading(START, util=0.3)
+        snap["standalone"] = True
+        node = snap["nodes"][0]
+        node.update(free=None, allocated=None, total=2, verified=False)
+        node["devices"][0]["stale"] = True
+        self.record((t, snap))
+        result = history.dashboard(self.path, "research", 60, t)
+        self.assertEqual(result["idle"], [])
+        self.assertEqual(result["users"], [])
+        self.assertEqual(history.report(self.path), [])
+        self.assertEqual(result["series"], history.charts(self.path, "research", 60, t))
+        point = result["series"][0]
+        self.assertIsNone(point["free"])
+        self.assertIsNone(point["allocated"])
+        self.assertEqual(point["gpuCount"], 2)
+        self.assertEqual(point["utilCount"], 1)
+        self.assertEqual(point["utilPct"], 30)
+
+    def legacy(self, *rows):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS samples (
+                cluster TEXT, ts INTEGER, payload TEXT NOT NULL, PRIMARY KEY(cluster,ts))""")
+            for t, snap in rows:
+                db.execute(
+                    "INSERT OR REPLACE INTO samples VALUES(?,?,?)",
+                    (snap["cluster"], t, json.dumps(snap)),
+                )
+
+    def test_legacy_backfill_scopes_the_window_and_handles_an_older_writer(self):
+        rows = [reading(START + i * 60) for i in range(35)]
+        t = rows[-1][0]
+        self.legacy(*rows, reading(t, "other"))
+        history.charts(self.path, "research", 15, t)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM rollups").fetchone()[0], 16)
+        self.legacy(reading(t, util=1))
+        self.assertEqual(history.charts(self.path, "research", 15, t)[-1]["utilPct"], 100)
+        self.record(reading(t + 60))
+        self.assertEqual(len(history.dashboard(self.path, "research", 60, t + 60)["series"]), 36)
+        self.assertEqual(len(history.report(self.path)), 2)
+
+    def test_readonly_legacy_history_needs_no_migration(self):
+        ts, snap = reading(START)
+        self.legacy((ts, snap))
+        expected = history.summarize([(ts, snap)], 15, ts)
+        connect = sqlite3.connect
+        with patch.object(
+            sqlite3, "connect", lambda path: connect(path.as_uri() + "?mode=ro", uri=True)
+        ):
+            self.assertEqual(history.dashboard(self.path, "research", 15, ts), expected)
+            self.assertEqual(
+                history.chart_rows(self.path, "research", 15, ts, columns=history.DCGM_KEYS),
+                [(ts, 0, 25, 200)],
+            )
+
+    def test_full_window_uses_indexed_history_and_preserves_accounting_boundaries(self):
+        rows = []
+        t = START
+        for i in range(100):
+            t += 435 if i == 31 else (92 if i == 28 else 61)
+            rows.append(
+                reading(
+                    t,
+                    uid="a" if i < 50 else "b",
+                    user="kim" if i < 23 else "sam",
+                    util=0.75 if 60 < i < 65 else 0,
+                    verified=i != 76,
+                )
+            )
+        self.record(*reversed(rows))
+        # A summary query must never need the original JSON once the index is populated.
+        with closing(sqlite3.connect(self.path)) as db:
+            raw = {row[0] for row in db.execute("SELECT payload FROM samples")}
+        decode = history.decode_payload
+
+        def verify(payload):
+            self.assertNotIn(payload, raw)
+            return decode(payload)
+
+        for minutes in (15, 60, 1440):
+            ref = history.summarize(rows, minutes, t)
+            with self.subTest(minutes=minutes), patch.object(history, "decode_payload", verify):
+                self.assertEqual(history.dashboard(self.path, "research", minutes, t), ref)
+                self.assertEqual(history.charts(self.path, "research", minutes, t), ref["series"])
+
+    def test_explicit_repeats_and_reused_gpu_indices_cannot_prove_idle(self):
+        for case in ("uuid", "timestamp"):
+            rows = [reading(START + i * 60, case) for i in range(16)]
+            for i, (t, snap) in enumerate(rows):
+                d = snap["nodes"][0]["devices"][0]
+                d["uuid"] = "old" if case == "uuid" and i < 7 else "new"
+                d["sampleAt"] = t - 60 if case == "timestamp" and i == 7 else t
+            self.record(*rows)
+            result = history.dashboard(self.path, case, 15, rows[-1][0])
+            self.assertFalse(result["idle"][0]["sustained"])
+            self.assertEqual(result["users"][0]["idleHours"], 0)
+
+    def test_idle_credits_follow_each_submitter_during_repeated_samples(self):
+        rows = [reading(START + i * 60) for i in range(16)]
+        rows.insert(-1, reading(START + 870, user="sam"))
+        for ts, snap in rows:
+            a, b = snap["nodes"][0]["devices"]
+            a["sampleAt"] = ts - 40  # Older than GPU 1, but always advances.
+            b["sampleAt"] = START + 840 if ts == START + 870 else ts
+        self.record(*rows)
+        result = history.dashboard(self.path, "research", 15, START + 900)
+        self.assertTrue(result["idle"][0]["sustained"])
+        self.assertEqual([u["idleHours"] for u in result["users"]], [0.4833, 0.0167])
+        for user in result["users"]:
+            self.assertEqual(user["gpuHours"], user["idleHours"])

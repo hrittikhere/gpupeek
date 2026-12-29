@@ -1,6 +1,7 @@
 """Anyone who can create a pod can pose as an exporter. These tests need no kubectl."""
 
 import contextlib
+import gzip
 import io
 import itertools
 import json
@@ -19,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from gpupeek import cluster
+from gpupeek import cluster, scrape
 from gpupeek.server import Server
 
 SAMPLE = b'DCGM_FI_DEV_GPU_UTIL{gpu="0"} 5\n'
@@ -81,6 +82,28 @@ class Replies(unittest.TestCase):
             ("other status", b"HTTP/1.1 206 Partial Content\r\n" + sized(len(SAMPLE)) + SAMPLE, 0),
         ):
             with self.subTest(name), patch.object(cluster, "MAX_REPLY", len(SAMPLE)):
+                self.assertEqual(len(self.read([reply])[0]), count)
+
+    def test_gzip_requires_complete_data_with_two_size_limits(self):
+        body = SAMPLE + b"#" * 100
+        valid = gzip.compress(body)
+        for payload, encoding, limit, count in (
+            (valid, b"gzip", len(body), 1),
+            (valid, b"gzip", len(valid) - 1, 0),
+            (valid, b"gzip", len(body) - 1, 0),
+            (valid[:-1], b"gzip", len(body), 0),
+            (valid + b"bad", b"gzip", len(body), 0),
+            (valid + valid, b"gzip", 1024, 0),
+            (b"bad", b"gzip", len(body), 0),
+            (SAMPLE, b"br", len(body), 0),
+        ):
+            with (
+                self.subTest(payload=payload, limit=limit),
+                patch.object(cluster, "MAX_REPLY", limit),
+            ):
+                reply = (
+                    OK + b"Content-Encoding: " + encoding + b"\r\n" + sized(len(payload)) + payload
+                )
                 self.assertEqual(len(self.read([reply])[0]), count)
 
     def test_reason_for_a_node_without_readings(self):
@@ -319,3 +342,101 @@ class Gateway(unittest.TestCase):
             os.killpg(run.pid, number)
             self.assertEqual(run.wait(10), code)
             self.assert_nothing_left()
+
+
+class Fanout(unittest.TestCase):
+    def test_https_is_remembered_per_exporter_uid_and_context(self):
+        options = SimpleNamespace(
+            context="a",
+            audit_log=None,
+            no_metrics=False,
+            exporter_namespace=None,
+            exporter_port=PORT,
+            tolerate=[],
+            user_keys=[],
+        )
+        node = {
+            "metadata": {"name": "worker"},
+            "spec": {},
+            "status": {
+                "allocatable": {cluster.GPU: 1},
+                "conditions": [{"type": "Ready", "status": "True"}],
+            },
+        }
+        pod = {
+            "metadata": {"namespace": "ml", "name": "dcgm-exporter-a", "uid": "alpha"},
+            "spec": {"nodeName": "worker", "containers": []},
+            "status": {"phase": "Running"},
+        }
+        options.inventory = lambda: ([node], [pod])
+        attempts = []
+
+        def fetch(address, path, timeout):
+            attempts.append(path)
+            return (200, SAMPLE.decode()) if "/https:" in path else (400, "")
+
+        with (
+            patch.object(
+                cluster, "gateway", side_effect=lambda *args: contextlib.nullcontext("gate")
+            ),
+            patch.object(cluster, "fetch", side_effect=fetch),
+        ):
+            for uid, context, count in (
+                ("alpha", "a", 2),
+                ("alpha", "a", 1),
+                ("beta", "a", 2),
+                ("beta", "b", 2),
+            ):
+                attempts.clear()
+                options.context = context
+                pod["metadata"]["uid"] = uid
+                *_, data = cluster.collect(options)
+                self.assertEqual(len(attempts), count)
+                self.assertTrue(data["nodes"][0]["verified"])
+                self.assertGreater(data["nodes"][0]["readAt"], 0)
+                self.assertIn("/https:", attempts[-1])
+
+    def test_slow_targets_cannot_block_a_round_or_mutate_a_final_reading(self):
+        done = threading.Event()
+        release = threading.Event()
+
+        def hang(name, timeout, health):
+            release.wait(5)
+            done.set()
+            return [{"id": 0}], ""
+
+        results = scrape.Results(SimpleNamespace())
+        start = time.monotonic()
+        try:
+            scrape.parallel({"node": "key"}, results, hang, 0.1)
+            self.assertLess(time.monotonic() - start, 2)
+        finally:
+            release.set()
+        self.assertTrue(done.wait(2))
+        self.assertEqual(results["node"][0], [])
+        self.assertIn("deadline", results["node"][1])
+        self.assertFalse(results.read_at)
+
+    def test_failed_hosts_get_recovery_capacity_without_blocking_healthy_work(self):
+        keys = {i: i for i in range(96)}
+        results = scrape.Results(SimpleNamespace())
+        results.prior = {i: scrape.Health(ok=i >= 64) for i in keys}
+        release = threading.Event()
+        probed = threading.Event()
+        good = []
+
+        def read(name, timeout, health):
+            if name < 64:
+                probed.set()
+                if not release.wait(2):
+                    return [], "stalled"
+            else:
+                good.append(name)
+                if len(good) == 32:
+                    release.set()
+            return [{"id": 0}], ""
+
+        scrape.parallel(keys, results, read, 1)
+        self.assertTrue(probed.is_set())
+        self.assertEqual(len(good), 32)
+        self.assertTrue(all(result[0] for result in results.values()))

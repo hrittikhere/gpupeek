@@ -10,9 +10,11 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import cluster, demo, history
-from .identity import DEFAULT_KEYS
+from . import cluster, demo, endpoints, history
+from .diagnostics import Diagnostics
+from .identity import DEFAULT_KEYS, AuditFiles
 from .server import create_server
+from .watch import Inventory
 
 
 def port_number(text):
@@ -37,11 +39,36 @@ def log_in(context, timeout):
         cluster.read(context, "/api/v1/nodes?limit=1", timeout=timeout)
 
 
+def chart_data(path, context, minutes, now, dcgm_only=False):
+    columns = history.DCGM_KEYS if dcgm_only else history.CHART_KEYS
+    if path:
+        rows = history.chart_rows(path, context, minutes, now, columns=columns)
+    elif context == demo.CLUSTER:
+        series = history.summarize(demo.timeline(minutes, now), minutes, now)["series"]
+        rows = [tuple(row[k] for k in columns) for row in series]
+    else:
+        return {"enabled": False}
+    return dict(columns=columns, rows=rows, enabled=True, simulated=not path, now=now)
+
+
 def run():
     parser = argparse.ArgumentParser(
-        prog="gpupeek", description="Inspect Kubernetes GPU availability on localhost."
+        prog="gpupeek",
+        description="Inspect DCGM telemetry and Kubernetes GPU availability on localhost.",
     )
     source = parser.add_mutually_exclusive_group()
+    source.add_argument(
+        "--endpoint",
+        action="append",
+        dest="endpoints",
+        metavar="NAME=URL",
+        help="Read one DCGM exporter directly without Kubernetes (repeatable, /metrics only)",
+    )
+    parser.add_argument(
+        "--watch",
+        action="store_true",
+        help="Watch nodes and pods between refreshes, falling back to lists",
+    )
     source.add_argument("--demo", action="store_true", help="Use fictional data without kubectl")
     source.add_argument(
         "--context", help="Kubernetes context (default: current context at startup)"
@@ -66,7 +93,7 @@ def run():
         "--exporter-namespace", help="Restrict exporter discovery to this namespace"
     )
     parser.add_argument(
-        "--exporter-port", type=port_number, default=9400, help="Exporter HTTP port (default: 9400)"
+        "--exporter-port", type=port_number, default=None, help="Exporter HTTP port (default: 9400)"
     )
     parser.add_argument(
         "--tolerate",
@@ -103,6 +130,25 @@ def run():
     options = parser.parse_args()
     if options.retention_days is not None and (not options.history or options.retention_days < 1):
         parser.error("--retention-days needs --history and a positive number of days.")
+    if options.watch and (options.demo or options.endpoints or options.report or options.once):
+        parser.error("--watch is for a running Kubernetes dashboard.")
+    if options.endpoints:
+        if (
+            options.no_metrics
+            or options.exporter_port
+            or options.audit_log
+            or options.user_keys
+            or options.tolerate
+            or options.exporter_namespace
+        ):
+            parser.error(
+                "--endpoint cannot use Kubernetes discovery, scheduling, identity or --no-metrics options."
+            )
+        try:
+            options.context = endpoints.validate(options.endpoints)
+        except ValueError as exc:
+            parser.error(str(exc))
+    options.exporter_port = options.exporter_port or 9400
     if options.report:
         try:
             print(json.dumps(history.report(options.report), indent=2))
@@ -118,7 +164,7 @@ def run():
     if options.history and not os.path.isdir(options.history.parent):
         parser.error(f"There is no folder {options.history.parent} for the history.")
     options.user_keys = options.user_keys or DEFAULT_KEYS
-    if not options.demo:
+    if not options.demo and not options.endpoints:
         try:
             if not options.context:
                 options.context = cluster.kubectl("config", "current-context").strip()
@@ -131,9 +177,17 @@ def run():
         except (OSError, subprocess.SubprocessError) as exc:
             sys.exit(f"GPUpeek cannot read this cluster. {cluster.reason(exc)}")
 
+    if options.audit_log:
+        options.audit_log = AuditFiles(options.audit_log)
+    options.inventory = Inventory(options) if options.watch else None
+    diagnostics = Diagnostics()
+    if options.demo:
+        demo.seed_diagnostics(diagnostics)
+
     def readings():
         """Yield readings that get more complete. Only the last one is worth keeping."""
         for reading in [demo.example()] if options.demo else cluster.collect(options):
+            reading["historyEnabled"] = bool(options.history or options.demo)
             if options.history and not reading.get("partial"):
                 try:
                     history.record(options.history, reading, options.retention_days)
@@ -141,6 +195,7 @@ def run():
                     reading["unsaved"] = True
                     with contextlib.suppress(OSError):  # The log can be on the same full disk.
                         print(f"Reading not saved to {options.history}. {exc}", file=sys.stderr)
+            diagnostics.observe(reading)
             yield reading
 
     if options.once:
@@ -165,13 +220,19 @@ def run():
             return {"enabled": False}
         return dict(result, enabled=True, simulated=options.demo and not options.history, now=now)
 
+    def charts(minutes, dcgm_only):
+        if not (options.demo or options.history):
+            return {"enabled": False}
+        context = demo.CLUSTER if options.demo else options.context
+        return chart_data(options.history, context, minutes, int(time.time()), dcgm_only)
+
     try:
-        server = create_server(options.port, readings, timeline)
+        server = create_server(options.port, readings, timeline, charts)
     except OSError:
         parser.error(f"Cannot bind 127.0.0.1:{options.port}. Try another --port.")
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"GPUpeek at {url}   Press Ctrl-C to stop.", flush=True)
-    with server:
+    with server, options.inventory or contextlib.nullcontext():
         if options.history:
             server.start_sampler()
         if not options.no_browser:

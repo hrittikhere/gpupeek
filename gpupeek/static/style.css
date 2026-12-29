@@ -398,7 +398,8 @@ h2 {
   min-width: 73px;
   padding: 0 8px;
 }
-.gpu.allocated {
+.gpu.allocated,
+.gpu.active {
   background: #eff0fe;
   color: #444fad;
   border-color: #d3d8fa;
@@ -1190,5 +1191,81 @@ td:last-child {
   .meter i,
   .meter i span {
     forced-color-adjust: none;
+  }
+}
+.pageTools,
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pageTools {
+  padding: 0 24px 14px;
+}
+.pageTools input {
+  flex: 1;
+  max-width: 325px;
+  min-width: min(100%, 240px);
+  cursor: text;
+}
+.pageTools input::placeholder {
+  color: var(--muted);
+}
+.pager {
+  justify-content: flex-end;
+  font-size: 13px;
+  color: var(--muted);
+}
+.pager button {
+  min-height: 32px;
+  padding: 5px 10px;
+  color: var(--ink);
+  font-size: 12px;
+}
+.finder .pager {
+  margin-top: 12px;
+}
+.bar .active,
+.key .active {
+  background: var(--alloc);
+}
+.bar .quiet,
+.key .quiet {
+  background: #489bc5;
+}
+.gpu.quiet,
+.percent.quiet {
+  background: #e6f4fb;
+  color: #186187;
+  border-color: #bfdded;
+}
+@media (max-width: 1020px) {
+  .detail.telemetry td:nth-child(3) {
+    grid-column: span 2;
+  }
+  .detail.telemetry td:nth-child(5) {
+    grid-column: auto;
+  }
+}
+@media (max-width: 790px) {
+  .pageTools {
+    padding: 0 16px 14px;
+  }
+}
+@media (max-width: 670px) {
+  .arrow svg {
+    width: 15px;
+  }
+  .pageTools input {
+    font-size: 16px;
+    max-width: none;
+    width: 100%;
+  }
+  .pager {
+    width: 100%;
+    justify-content: space-between;
+    font-size: 12px;
   }
 }

@@ -172,3 +172,35 @@ class Attribution(unittest.TestCase):
         index, missing = audit_index([self.folder / "rotated-away", log])
         self.assertIn(("lab", "train", "train-uid"), index)
         self.assertEqual(missing, "Audit log not found")
+
+
+class AppendOnlyAudit(unittest.TestCase):
+    def test_append_rotation_rewrite_and_incomplete_final_line(self):
+        from unittest.mock import patch
+
+        from gpupeek import identity
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit"
+            first, second = json.dumps(event("one", "sam")), json.dumps(event("two", "lee"))
+            padding = '\n{"verb":"get"}' * 100 + "\n"
+            path.write_text(first + padding + second[:10], encoding="utf-8")
+            source = identity.AuditFiles([path])
+
+            def names():
+                return sorted(k[1] for k in identity.audit_index(source)[0])
+
+            self.assertEqual(names(), ["one"])
+            with patch.object(identity, "created", wraps=identity.created) as parsed:
+                self.assertEqual(names(), ["one"])
+                parsed.assert_not_called()
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(second[10:] + "\n")
+                self.assertEqual(names(), ["one", "two"])
+                parsed.assert_called_once()
+            path.write_text(second + padding * 2, encoding="utf-8")
+            self.assertEqual(names(), ["two"])
+            path.rename(path.with_suffix(".old"))
+            self.assertEqual(names(), [])
+            path.write_text(first, encoding="utf-8")
+            self.assertEqual(names(), ["one"])

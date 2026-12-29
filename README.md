@@ -1,6 +1,14 @@
 # GPUpeek
 
-Find a free GPU on a Kubernetes cluster, see which pods hold the others, and check how much memory each device is using. GPUpeek runs on your laptop with Python and `kubectl`. It reads NVIDIA DCGM Exporter directly through the Kubernetes API, so you can use it without running Prometheus or Grafana.
+Find available GPUs, inspect a pod's devices side by side and see which GPU is falling behind. GPUpeek runs on localhost with Python 3.10+ and reads NVIDIA DCGM Exporter directly. It needs no Python runtime dependencies, Prometheus server or Grafana installation.
+
+| Mode | What you can see | Requirements |
+| --- | --- | --- |
+| [Kubernetes](#connect-to-a-cluster) | Free GPU indices, job placement, pods, submitter evidence and DCGM telemetry | `kubectl`, cluster access and DCGM Exporter for device details |
+| [Direct DCGM](#connect-directly-to-dcgm-exporter) | Device activity, VRAM, temperature, power, NVLink and available workload labels | One reachable exporter URL per node |
+| [Offline demo](#try-it-in-30-seconds) | A fictional cluster, usage history and a multi-GPU performance gap | Python only |
+
+[See the v0.3.0 benchmarks](#performance-benchmarks) · [Metric reference](#metric-reference) · [Local history](#record-usage-locally)
 
 ## Try it in 30 seconds
 
@@ -14,13 +22,29 @@ Open [127.0.0.1:8794](http://127.0.0.1:8794/) if your browser doesn't open autom
 
 ## Features
 
-These screenshots come from the offline demo. Run `python3 -m gpupeek --demo` to explore the same nodes and pods.
+All screenshots use fictional data. The Kubernetes views come from `--demo`. The direct view uses [local example exporters](benchmarks/exporter.py).
 
 ### Find free GPUs across nodes
 
 See how many GPUs are free, filter for nodes with capacity, and copy the names of fully free nodes. In this example, **11 of 24 GPUs** are available, but only **two nodes** can fit a job that needs four GPUs on one host.
 
 ![GPUpeek showing six nodes, 11 free GPUs, five pods, memory bars and free device indices](docs/images/overview.png)
+
+### Spot a persistent GPU performance gap
+
+Expand **GPU performance** to compare devices assigned to the same pod on one node. On `worker-03`, GPU 2 uses 229 GiB of VRAM yet reports 24% utilization. The median of its three peers is 91%. Check the 67-point gap alongside board power, temperature and NVLink traffic. Use the arrows to compare other pods.
+
+![GPU 2 of vision/train-iris-0 trails its three peers by 67 percentage points across three observations](docs/images/diagnostics.png)
+
+A **persistent gap** requires the same lowest-utilization GPU to trail the median of the other GPUs by at least 30 percentage points across three readings. The peer median must be at least 50%. GPUpeek counts readings at least 30 seconds apart, resets after a gap over 330 seconds, and uses exporter timestamps when supplied. Mixed models, shared devices, incomplete readings and unverified Kubernetes assignments are skipped. A change to the pod or the device set resets the comparison. A gap can also reflect intentionally uneven work.
+
+Diagnostics run in memory without a history database. The demo supplies two preceding fictional observations. On a real dashboard, a new process builds its own streak. A single `--once` request shows the current comparison.
+
+### Inspect GPU activity without Kubernetes
+
+With three direct exporters, seven of the twelve devices below are active. Expanding `compute-1` shows two GPUs labeled with a training pod and two at 0% utilization. A quiet device can still be reserved.
+
+![Direct DCGM dashboard showing seven active GPUs, five quiet GPUs, three reporting nodes and per-device metrics](docs/images/direct.png)
 
 ### Check whether a job fits
 
@@ -44,7 +68,9 @@ On **worker-06**, the same pod holds GPUs 0 and 1. GPU 1 draws more power even t
 
 ### See free counts before the metrics arrive
 
-Free counts appear as soon as Kubernetes lists the nodes and pods. Device details follow as each exporter answers, so one slow or dead exporter doesn't hold up the page.
+GPUpeek gives exporters a 100 ms head start after inventory arrives. You can see scheduler counts while the slower devices are still being checked. The page receives changed nodes in batches about 150 ms apart and a complete result at the end. Failed devices stay unverified.
+
+Lists show up to 50 entries per page. Larger inventories and workload lists have search fields. Search and copy work across matching pages. Usage history loads when you open it.
 
 ### Know when a number is uncertain
 
@@ -69,11 +95,99 @@ GPUpeek only reads from the cluster, and its page is available only on your comp
 
 ### Review usage and sustained idle time
 
-Open **Usage history** to explore the last 15 minutes, hour or day. Move the slider or point at a chart to compare free GPUs, utilization, VRAM and power at the same instant. Each metric shows how many GPUs contributed. The break in the demo charts is a gap in collection.
+Expand **Usage history** directly below the summary cards. Choose **15 min**, **1 hour** or **24 hours**. Move the slider or point at a chart to compare free GPUs, utilization, VRAM and power at the same instant. Each metric shows how many GPUs contributed. The break in the demo charts is a gap in collection.
+
+The demo includes a fictional timeline. On a live dashboard the panel appears only when you [enable local recording](#record-usage-locally). Charts show totals and averages across the fleet. Expand a node to see current readings for individual GPUs.
 
 ![An hour of GPU capacity and DCGM readings, GPU-hours by submitter, and a notebook with 15 minutes of verified zero utilization](docs/images/history.png)
 
 The demo notebook holds **19 GiB** even after 15 minutes of zero utilization. It remains allocated. The tables show estimated reserved, idle and skipped GPU-hours by submitter and the evidence for each current pod. See [local history](#record-usage-locally) for setup and [metric reference](#metric-reference) for the calculations.
+
+## Performance benchmarks
+
+**GPUpeek returned 24 hours of charts in 3.24 ms at the median and 3.56 ms at the 95th percentile.** The same query through Grafana and Prometheus took 89.19 ms at the median using raw metrics or 5.11 ms using precomputed series.
+
+The history test used 512 simulated GPUs on 64 nodes, 128 pods and 1,461 one-minute readings. It ran against local installations of Grafana OSS 13.4.1 and Prometheus 3.17.0. The [live Kubernetes check](#live-kubernetes-refresh-times) separately measures collection time.
+
+### Equivalent DCGM charts
+
+Each request returned mean GPU utilization, VRAM occupancy and total board power. The benchmark checked every timestamp and value, including all 1,441 points per series in the 24-hour window. Each cell shows **median / p95** in milliseconds.
+
+| Time window | GPUpeek v0.3.0 | Grafana + Prometheus, raw metrics | Grafana + Prometheus, precomputed series |
+| --- | ---: | ---: | ---: |
+| 15 minutes | 1.09 / 1.22 | 5.59 / 10.23 | 2.84 / 5.48 |
+| 1 hour | 1.18 / 1.46 | 9.44 / 12.84 | 2.82 / 5.37 |
+| 24 hours | 3.24 / 3.56 | 89.19 / 96.88 | 5.11 / 7.47 |
+| 24 hours, five concurrent clients | 4.74 / 9.95 | 164.11 / 234.15 | 10.36 / 16.28 |
+
+Each single-client case used 21 warm requests. The concurrent case used five rounds of five clients, with 25 timings per method. The p95 is the nearest-rank 95th percentile of the [recorded request times](benchmarks/results/times.json).
+
+GPUpeek saves summaries with each sample. The precomputed Prometheus case loads equivalent series in advance. Timings cover a localhost request through the final response byte on an Apple M5 with 24 GB of memory. They exclude scraping, rule evaluation, browser rendering and network latency to a cluster.
+
+### Changes since v0.2.0
+
+The full history response also includes availability, GPU-hours and idle reservations. The benchmark checked that both GPUpeek versions returned identical results.
+
+| Same workload across GPUpeek releases | v0.2.0 | v0.3.0 |
+| --- | ---: | ---: |
+| Full 15-minute history, median | 67.68 ms | 9.00 ms |
+| Full 1-hour history, median | 168.32 ms | 9.36 ms |
+| Full 24-hour history, median | 3,453.77 ms | 17.30 ms |
+| First scheduler counts, ten nodes with one delayed exporter | 1,006 ms | 106 ms |
+| Nine healthy nodes verified in the same test | 2,005 ms | 157 ms |
+| Browser processing through layout, 500 nodes and 4,000 GPUs | 252.1 ms | 43.5 ms |
+| Database size for 1,461 readings, including indexes | 184.1 MiB | 17.3 MiB |
+| Median time to write one reading, including commit | 1.64 ms | 3.33 ms |
+
+The ten-node test still finished in about 2.5 seconds, when the delayed exporter failed. The difference is how early the other nine become useful. The browser test excludes paint. Compression and indexing reduced disk space by 90.6% on this dataset and added about 1.7 ms per write. Results vary with hardware, workload churn and available metrics.
+
+### Reading a fixed snapshot
+
+The [snapshot test](benchmarks/results/snapshot.json) checked 2,048 device values in every response over 31 requests per method. GPUpeek can reuse serialized JSON. Prometheus executes an instant query, and Grafana returns additional series metadata. These timings measure access to existing readings. They cannot establish how soon a physical GPU change appears.
+
+| Request path | Median | p95 | Response bytes |
+| --- | ---: | ---: | ---: |
+| GPUpeek, cached JSON | 0.72 ms | 0.90 ms | 135,909 |
+| GPUpeek, serialize each response | 1.84 ms | 2.16 ms | 135,909 |
+| Prometheus, one instant query | 5.05 ms | 6.51 ms | 236,819 |
+| Grafana + Prometheus, four queries in one request | 58.92 ms | 67.55 ms | 1,069,788 |
+| Grafana + Prometheus, one combined query | 63.29 ms | 72.21 ms | 1,069,510 |
+
+[Run the synthetic benchmarks](benchmarks/README.md) · [Inspect individual timings](benchmarks/results/)
+
+### Live Kubernetes refresh times
+
+On a live cluster, the two repeat refreshes averaged **9.54 seconds with v0.3.0 and `--watch`** versus **17.17 seconds with v0.2.0**. That is about 44% less time in this run. The first counts came from the Kubernetes inventory. Confirming every GPU still required fresh DCGM reads.
+
+| Version and request | First scheduler counts | First verified node | All nodes verified |
+| --- | ---: | ---: | ---: |
+| v0.2.0, first collection | 12.136 s | 17.140 s | 20.581 s |
+| v0.2.0, refresh 1 | 8.685 s | 13.694 s | 17.123 s |
+| v0.2.0, refresh 2 | 8.711 s | 13.725 s | 17.225 s |
+| v0.3.0 with `--watch`, first collection | 7.796 s | 12.905 s | 17.268 s |
+| v0.3.0 with `--watch`, refresh 1 | 0.110 s | 5.237 s | 9.545 s |
+| v0.3.0 with `--watch`, refresh 2 | 0.117 s | 5.549 s | 9.526 s |
+
+Each version ran separately against the same cluster. A local client requested a reading from the running dashboard, followed progressive updates and waited 31 seconds after each completed collection before refreshing. All six collections verified the full inventory. The timer included Kubernetes and exporter requests, response transfer and JSON decoding. It excluded process startup, authentication at startup and browser rendering. History recording was off.
+
+First collections varied. A separate v0.2.0 process finished in 16.937 seconds, slightly faster than the v0.3.0 first collection above. This small sample illustrates the effect of reusing inventory under these network conditions. The live test compared GPUpeek releases only. The Grafana and Prometheus measurements above used synthetic data. Only elapsed times are published from the live check.
+
+## Connect directly to DCGM Exporter
+
+Specify a unique display name and URL for each exporter. The following example uses two locally forwarded endpoints.
+
+```sh
+python3 -m gpupeek \
+  --endpoint compute-1=http://127.0.0.1:9400/metrics \
+  --endpoint compute-2=http://127.0.0.1:9401/metrics
+```
+
+For a single fictional exporter, start `python3 benchmarks/exporter.py` in another terminal, then use just the first `--endpoint` above. Add `--history local.sqlite` to chart DCGM metrics. Direct mode bypasses Kubernetes and makes no inference about reservations, schedulability or the person who submitted a pod.
+
+- **Active** means utilization is above zero, **Quiet** means exactly zero, and **Unknown** means the reading is missing, conflicting or stale.
+- The endpoint must be HTTP or HTTPS with the path `/metrics`. GPUpeek checks TLS certificates and rejects embedded credentials, query strings, fragments and redirects. Use trusted addresses. Separate nodes need distinct URLs.
+- A pod label can support a current comparison. To track the same pod across readings, direct mode needs matching `pod_uid` labels on the devices. [NVIDIA exporter labels](https://docs.nvidia.com/datacenter/dcgm/latest/reference/dcgm-exporter-metrics.html)
+- A new HTTP response may repeat a hardware observation. The exporter collection interval is configurable and defaults to 30 seconds. [NVIDIA exporter settings](https://docs.nvidia.com/datacenter/dcgm/latest/reference/command-line-reference/dcgm-exporter.html)
 
 ## Connect to a cluster
 
@@ -103,7 +217,13 @@ On Windows use `.venv\Scripts\Activate.ps1` in PowerShell. Each command below al
 | Count nodes with a custom taint as available | `gpupeek --tolerate dedicated=ml` |
 | Collect one JSON reading for a script | `gpupeek --once` |
 | Collect history in the background and keep seven days | `gpupeek --history usage.sqlite --retention-days 7` |
+| Reuse Kubernetes inventory between refreshes | `gpupeek --watch` |
+| Read an exporter without Kubernetes | `gpupeek --endpoint compute-1=http://127.0.0.1:9400/metrics` |
 | Start without opening a browser | `gpupeek --no-browser` |
+
+### Optional inventory watches
+
+Use `--watch` on large clusters to keep a compact in-memory index of nodes, GPU workloads and exporters. It needs the additional `watch` verb on nodes and pods across namespaces. A disconnected or expired stream triggers a fresh list on the next read. GPUpeek also relists after 125 seconds without an event or bookmark. If watch access is denied, GPUpeek keeps listing normally and retries the watch later. The default mode needs only list access for inventory. [Kubernetes API watches](https://kubernetes.io/docs/reference/using-api/api-concepts/#efficient-detection-of-changes)
 
 ### Access requirements
 
@@ -161,7 +281,7 @@ GPUpeek shows the source beside each identity. It never uses the computer's logi
 2. Otherwise it checks pod annotations and labels in order of key preference. Defaults are `submitted-by`, `kubeflow.org/user`, `hub.jupyter.org/username` and `username`. Set `--user-key team.example/submitter` to replace the defaults. Repeat the flag to supply more keys. These are declared values and can be edited.
 3. **Unknown** means neither source provided a usable identity. The expanded view lists the service account and Linux container UID separately. A missing or unreadable audit file leaves the dashboard usable with reduced attribution coverage.
 
-For controller-created pods, propagate a submitter annotation through the workload's pod template or supply an authorized audit export containing the relevant create events. GPUpeek reads the audit file on each refresh. Keep that file private and scoped to the selected cluster.
+For controller-created pods, propagate a submitter annotation through the workload's pod template or supply an authorized audit export containing the relevant create events. GPUpeek reuses unchanged audit indexes in memory. On append it checks the existing file prefix and parses new lines. Rotation, truncation or a changed prefix rebuilds that file’s index. Keep that file private and scoped to the selected cluster.
 
 Only the `RequestResponse` audit level records the UID of a new object. This rule is enough if it comes first in the policy, because the first matching rule counts. Add the API groups of other controllers that create GPU pods, such as `kubeflow.org`. Server-side apply creates objects with `patch`.
 
@@ -198,6 +318,20 @@ GPUpeek reads the following subset of [NVIDIA DCGM Exporter metrics](https://git
 
 **Compatibility.** GPUpeek also accepts the older suffixes `FB_USED`, `FB_FREE`, `FB_RESERVED` and `FB_TOTAL` (MiB × 2²⁰), `GPU_UTIL` (percent ÷ 100), `GPU_TEMP` (°C), `POWER_USAGE` (W), and `NVLINK_BANDWIDTH_TOTAL` or `NVLINK_THROUGHPUT_TOTAL` (MB/s × 10⁶). If capacity is absent, GPUpeek adds used and free bytes, plus reserved bytes when available. It omits invalid capacity and skips missing readings. A dash in the dashboard means unavailable. A measured zero is retained.
 
+### Identity, timestamps and diagnostic fields
+
+| Field | Meaning |
+| --- | --- |
+| `nodes[].readAt` | Unix seconds when GPUpeek received a successful exporter result |
+| `devices[].sampleAt` | Earliest explicit timestamp for that device, converted from Prometheus text milliseconds to Unix seconds. Omitted if the exporter supplies none. |
+| `devices[].uuid`, `podUid` | GPU identifier and optional exporter pod UID. Conflicts prevent verified placement. |
+| `standalone` | True for direct mode. Node scheduling fields and waiting demand are null. Activity appears in `devices[].state`. |
+| `diagnostics.groups[]` | Pod and node, lowest device index, peer median and gap in percentage points, candidate status, qualifying observation count and persistent flag |
+| `diagnostics.skipped` | Multi-GPU groups with insufficient or conflicting evidence |
+| `historyEnabled` | Whether the server offers a recorded or simulated timeline |
+
+GPUpeek prefers whole-device samples over virtual per-pod duplicates and current metric names over legacy aliases at the same scope. Conflicting device IDs and mismatched pod UIDs prevent verification. Explicit timestamps over 90 seconds old or more than 5 seconds ahead are rejected. Repeated timestamps cannot establish sustained zero utilization. Read time is shown separately where sample time is available.
+
 ### Kubernetes fields and calculated status
 
 | Dashboard field | Stored JSON fields | Source or rule |
@@ -218,15 +352,21 @@ The header sums the free and total counts of nodes with whole GPUs. Free percent
 
 ## Record usage locally
 
-**History is off by default.** With `--history`, the server starts collecting right away and samples about once per minute even with the browser closed. Browser refreshes share the same collector. Stop the process to stop background collection. The report command reads the file locally and prints per-pod JSON across all saved contexts.
+**History is off by default.** Start GPUpeek with a local database, then expand **Usage history** below the summary cards. The first reading appears after collection completes. Leave the server running for a few minutes to see a trend.
 
 ```sh
-gpupeek --history usage.sqlite
-# After taking several readings, stop the server with Ctrl-C.
-gpupeek --report usage.sqlite
+python3 -m gpupeek --history usage.sqlite --retention-days 7
 ```
 
-Add `--retention-days 7` to remove samples older than seven days for the selected context on each write. Without this option, existing rows are kept. Deleting rows lets SQLite reuse space and may leave the file size unchanged.
+The server samples about once per minute even with the browser closed. Browser refreshes share the same collector. GPUpeek cannot reconstruct readings from before recording started. Restart with the same database and context to resume the timeline. Stop the process to stop background collection. Keep the database private because it contains device and workload details.
+
+The report command reads the file locally and prints per-pod JSON across all saved contexts.
+
+```sh
+python3 -m gpupeek --report usage.sqlite
+```
+
+The example removes samples older than seven days for the selected context on each write. Omit `--retention-days` to keep existing rows. Deleting rows lets SQLite reuse space and may leave the file size unchanged.
 
 The plain `--demo` dashboard generates a fictional timeline in memory. Running `--demo --history demo.sqlite` instead shows only the demo samples you actually record. No simulated backlog is written.
 
@@ -248,11 +388,15 @@ The local endpoint `/history?minutes=15` also accepts `60` and `1440`. It return
 
 ### What gets stored
 
-With `--history`, every successful collection writes one row to `samples`. The primary key is `(cluster, ts)`. Here `cluster` is the context name, `ts` is Unix time in whole seconds, and `payload` contains the JSON snapshot returned by `--once` or `/status`. A second reading for the same context and second replaces that row. The server reuses cached results for eight seconds. Cache hits do not write extra rows. Allow about 2.6 kB per 8-GPU node and reading. Twenty such nodes read every minute add about 75 MB a day.
+GPUpeek records complete readings only. Each context and Unix second maps to one `samples` row and one indexed `rollups` row. Another reading in the same second replaces both atomically. The context is the startup Kubernetes context or a fingerprint of the configured direct endpoints. Display names and available pod labels remain in the data.
 
-The page shows free counts before all exporters have answered. It asks for `/status?seen=0` and then for newer readings until one has no `partial` number. In a partial reading, `pending` marks nodes whose exporter has not answered yet. Plain `/status` waits for the complete reading, and only that is stored.
+- `samples.payload` is zlib-compressed JSON. The snapshot contains normalized measurements and any available scheduling and workload fields. Raw manifests, audit events, kubeconfig credentials, exporter URLs and full exporter responses are excluded.
+- `rollups` contains chart values, coverage counts, totals, compressed assignment data and per-pod observation summaries. Both tables follow the same retention setting. The live comparison streak stays in memory.
+- **Upgrading from v0.2.0** works with existing JSON rows. GPUpeek creates missing summaries for the requested window on first access. Older releases cannot read the new compressed snapshots. Keep a backup before writing to an existing database if you might downgrade.
 
-The snapshot includes the device readings, workload identities and scheduling fields listed [above](#metric-reference). Raw manifests, audit events, kubeconfig credentials and full exporter responses are excluded. Derived percentages, report summaries and GPU-hours are computed on demand.
+The page asks for `/status?seen=0` and follows partial readings until every target has finished or timed out. Pending nodes are marked `pending`. Plain `/status` returns the complete observation. Automatic readers share a refresh, including staggered tabs. Manual refresh can start a new round. Plain script reads without a sampler reuse the completed snapshot for eight seconds. Cache hits do not write extra history.
+
+For compact chart data, request `/charts?minutes=60`. The response has ordered `columns` and matching `rows`. Add `&metrics=dcgm` to return only timestamp, mean utilization, VRAM occupancy and board watts. The full `/history` endpoint includes the user and reservation tables. Both endpoints accept 15, 60 or 1440 minutes and share identical queries while they overlap.
 
 ### Reproduce the two-GPU example
 
@@ -287,9 +431,9 @@ gpupeek --context research --once --history usage.sqlite > /dev/null
 
 ## Privacy and troubleshooting
 
-The web server listens on IPv4 loopback only. Anyone with access to that local port can read the dashboard. To open it from another machine, start GPUpeek with `--no-browser` and forward the port, for example with `ssh -L 8794:127.0.0.1:8794 server`. Treat cluster names, snapshots, audit files and history databases as private. Keep them out of source control. The screenshots in this README come from `--demo`.
+The web server listens on IPv4 loopback only. Anyone with access to that local port can read the dashboard. To open it from another machine, start GPUpeek with `--no-browser` and forward the port, for example with `ssh -L 8794:127.0.0.1:8794 server`. Treat cluster names, snapshots, audit files and history databases as private. Keep them out of source control. The screenshots in this README use only fictional workloads.
 
-If a refresh fails, the page marks its last reading as stale, and the terminal shows the message from `kubectl`. If only device metrics are missing, expand a node to see why. Each exporter has 15 to 30 seconds to answer, depending on how long the node and pod lists took. Nodes that are not ready get 3 seconds. When `kubectl proxy` cannot start, GPUpeek prints the reason. If your `kubectl` has a temporary folder of its own, set `TMPDIR` to a folder that both can use.
+If a refresh fails, the page marks its last reading as stale, and the terminal shows the message from `kubectl`. If only device metrics are missing, expand a node to see why. The Kubernetes exporter round has a shared deadline of 15 to 30 seconds after the proxy starts. Unready nodes get up to 3 seconds. Direct mode uses a 15-second round. Healthy exporters get priority, and a portion of the available requests is reserved for recovery checks. GPUpeek remembers when a Kubernetes exporter requires HTTPS and negotiates gzip with an 8 MiB limit on both wire and expanded replies. When `kubectl proxy` cannot start, GPUpeek prints the reason. If your `kubectl` has a temporary folder of its own, set `TMPDIR` to a folder that both can use.
 
 ## Development
 

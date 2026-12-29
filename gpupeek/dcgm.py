@@ -2,6 +2,7 @@
 
 import math
 import re
+import time
 
 MiB = 1024**2
 FIELDS = {
@@ -30,52 +31,164 @@ MODEL = re.compile(r"[\w .()/+-]{1,64}", re.ASCII)
 LABELS = re.compile(r'\b(\w+)="([^"\\]*(?:\\.[^"\\]*)*)"')
 
 
-def parse(raw, *hosts):
-    """Return one reading per GPU. Samples that name a host outside `hosts` are skipped."""
-    data = {}
-    whole = set()
+# Earlier names have priority (SI units before legacy equivalents). A physical
+# reading always wins over a per-pod virtual sample, regardless of line order.
+BY_NAME = {"DCGM_FI_DEV_" + key: (*field, i) for i, (key, field) in enumerate(FIELDS.items())}
+GPU_ID = re.compile("[0-9]{1,3}")
+IDENTIFIER = re.compile(r"[A-Za-z0-9._/-]{1,128}")
+WORKLOAD = re.compile(r"[A-Za-z0-9._-]{1,253}")
+SAMPLE_AGE = 90
+
+
+def labels(body, hosts):
+    tags = {k.lower(): v for k, v in LABELS.findall(body)}
+    host = tags.get("hostname", "").lower()
+    if host and hosts and host not in hosts:
+        return None
+    if not GPU_ID.fullmatch(tags.get("gpu", "")):
+        return None
+    model = tags.get("modelname", "")
+    model = model.replace(" ", "-") if MODEL.fullmatch(model) else ""
+    uuid = tags.get("uuid", "")
+    mig = bool(
+        tags.get("gpu_i_id")
+        or tags.get("gpu_i_profile")
+        or tags.get("gpu_ci_id")
+        or uuid.startswith("MIG-")
+    )
+    pod = tags.get("pod") or tags.get("pod_name", "")
+    ns = tags.get("namespace") or tags.get("pod_namespace", "")
+    uid = tags.get("pod_uid", "")
+    container = tags.get("container") or tags.get("container_name", "")
+    # Bad identity labels must never turn a claimed device into an empty one.
+    invalid = (
+        (uuid and not IDENTIFIER.fullmatch(uuid))
+        or (uid and (not pod or not IDENTIFIER.fullmatch(uid)))
+        or (pod and not WORKLOAD.fullmatch(pod))
+        or (ns and not WORKLOAD.fullmatch(ns))
+    )
+    if invalid:
+        pod = uuid = uid = ""
+    if container and not WORKLOAD.fullmatch(container):
+        container = ""
+    return (
+        int(tags["gpu"]),
+        host,
+        model,
+        uuid,
+        mig,
+        ns + "/" + pod if pod else "",
+        uid,
+        container,
+        invalid,
+    )
+
+
+def parse(raw, *hosts, now=None):
+    """Normalize one exporter. Untrusted identities and stale samples cannot verify a GPU."""
+    now = time.time() if now is None else now
     known = {h.lower() for h in hosts}
+    # Repeated labels across metric families are common. Bound cache memory per scrape.
+    cache = {}
+    data, priorities = {}, {}
+    reported_host = ""
     for line in raw.splitlines():
         if not line.startswith("DCGM_FI_DEV_"):
             continue
         key, _, part = line.partition("{")
-        field = FIELDS.get(key.removeprefix("DCGM_FI_DEV_"))
+        field = BY_NAME.get(key)
         if not field:
             continue
         body, _, values = part.rpartition("}")
-        tags = {k.lower(): v for k, v in LABELS.findall(body)}
-        if tags.get("hostname") and tags["hostname"].lower() not in known:
+        if body in cache:
+            record = cache[body]
+        else:
+            record = labels(body, known)
+            if len(cache) < 16 and len(body) <= 1024:
+                cache[body] = record
+        if record is None:
             continue
-        if not re.fullmatch("[0-9]{1,3}", tags.get("gpu", "")):
-            continue
+        name, factor, priority = field
+        parts = values.split(maxsplit=2)
         try:
-            v = float(values.split()[0]) * field[1]
+            v = float(parts[0]) * factor
         except (ValueError, IndexError):
             continue
-        if not math.isfinite(v) or v < 0 or v >= 1e16 or (field[0] == "util" and v > 1):
+        if not math.isfinite(v) or v < 0 or v >= 1e16 or (name == "util" and v > 1):
             continue
-        idx = int(tags["gpu"])
-        dev = data.setdefault(idx, dict(id=idx, pod=""))
-        # Anyone's pod can send this, so it has to look like a model. Spelled like the product label
-        if MODEL.fullmatch(tags.get("modelname", "")):
-            dev["model"] = tags["modelname"].replace(" ", "-")
-        mig = tags.get("gpu_i_id") or tags.get("gpu_i_profile")
+        idx, host, model, uuid, mig, pod, uid, container, invalid = record
+        if host and not known:
+            # One standalone endpoint represents one node, regardless of the user-facing alias.
+            if reported_host and host != reported_host:
+                return []
+            reported_host = host
+        dev = data.get(idx)
+        if dev is None:
+            data[idx] = dev = dict(id=idx, pod="")
+        if invalid:
+            dev["conflict"] = True
+        if model:
+            dev["model"] = model
         if mig:
+            # Do not blend different GPU or compute instances with their parent.
             dev.update(conflict=True, mig=True)
-        if tags.get("pod"):
-            pod = tags.get("namespace", "") + "/" + tags["pod"]
+            continue
+        if uuid and dev.setdefault("uuid", uuid) != uuid:
+            dev["conflict"] = dev["identityConflict"] = True
+        if len(parts) > 1:
+            try:
+                # The requested Prometheus text representation uses Unix milliseconds.
+                at = int(parts[1]) / 1000
+                if not 0 <= at < 253402300800:  # Unix epoch through year 9999
+                    raise ValueError
+                dev["sampleAt"] = min(at, dev.get("sampleAt", at))
+                if not -5 <= now - at <= SAMPLE_AGE:
+                    dev["stale"] = True
+            except (ValueError, OverflowError):
+                dev["stale"] = True
+        if pod:
             if dev["pod"] and dev["pod"] != pod:
                 dev["conflict"] = True
-            dev.update(pod=pod, container=tags.get("container", ""))
-        if mig and field[0] in MEMORY:
-            continue  # This is one slice, and the exporter has no total.
-        # With KUBERNETES_VIRTUAL_GPUS the exporter adds a sample per pod, often with a zero.
-        if not tags.get("pod"):
-            whole.add((idx, field[0]))
-        elif (idx, field[0]) in whole:
-            continue
-        dev[field[0]] = v
+            dev["pod"] = pod
+            if uid and dev.setdefault("podUid", uid) != uid:
+                dev["conflict"] = True
+        if container:
+            dev["container"] = container
+        if pod:
+            priority += len(FIELDS)
+        identity = idx, name
+        before = priorities.get(identity)
+        if before is None or priority < before:
+            priorities[identity] = priority
+            dev[name] = v
+        elif priority == before and dev[name] != v:
+            # A higher-priority physical reading can still resolve this ambiguity.
+            dev[name] = None
+
+    by_uuid = {}
     for dev in data.values():
+        uuid = dev.get("uuid")
+        if uuid:
+            other = by_uuid.setdefault(uuid, dev)
+            if other is not dev:
+                for d in (dev, other):
+                    d["identityConflict"] = d["conflict"] = True
+    for dev in data.values():
+        clash = None in dev.values()
+        if clash:
+            dev["conflict"] = True
+        if (
+            clash
+            or dev.get("stale")
+            or dev.get("identityConflict")
+            or (dev.get("conflict") and not dev.get("mig"))
+        ):
+            for field in READINGS | {"capacity", "container", "podUid"}:
+                dev.pop(field, None)
+            dev["pod"] = ""
+            if dev.get("identityConflict"):
+                dev.pop("uuid", None)
+            continue
         if "capacity" not in dev and "used" in dev and "freeBytes" in dev:
             dev["capacity"] = dev["used"] + dev["freeBytes"] + dev.get("reserved", 0)
         if dev.get("capacity", 1) <= 0 or dev.get("used", 0) > dev.get("capacity", math.inf):

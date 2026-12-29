@@ -1,3 +1,4 @@
 include CONTRIBUTING.md
 include docs/images/*.png
 include tests/*.py tests/*.mjs
+include benchmarks/*.md benchmarks/*.cjs benchmarks/*.py benchmarks/results/*.json

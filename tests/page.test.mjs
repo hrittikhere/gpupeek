@@ -43,7 +43,8 @@ const cells = (row) =>
 
 /** Enough of an element for app.js. A focused row loses the focus when it is replaced. */
 function element(page) {
-  let html = "";
+  let html = "",
+    controls;
   const lose = (old) => {
     if (page.focused && old.includes(`data-node="${page.focused}"`))
       page.focused = undefined;
@@ -58,10 +59,16 @@ function element(page) {
     set innerHTML(next) {
       lose(html);
       html = next;
+      if (next.includes("aria-controls="))
+        controls = [element(page), element(page), element(page)];
       this.textContent = text(next);
     },
     get children() {
-      const rows = html.split(/(?=<div class="(?:item|workgrid workrow)")/);
+      if (controls) return controls;
+      if (!html) return [];
+      const rows = html.split(
+        /(?=<div class="(?:item|workgrid workrow)"|<li>)/,
+      );
       return rows.map((_, i) => ({
         set outerHTML(row) {
           lose(rows[i]);
@@ -76,7 +83,12 @@ function element(page) {
 
 /** Load the page. Each reply answers one request, and without one the request fails. */
 async function dashboard(...replies) {
-  const page = { asked: [], now: Date.parse(demo.time), replaced: 0 };
+  const page = {
+    asked: [],
+    headers: [],
+    now: Date.parse(demo.time),
+    replaced: 0,
+  };
   // Only ids present in index.html resolve, so a renamed id fails here as in a browser.
   for (const [, id] of asset("index.html").matchAll(/\bid="(\w+)"/g))
     page[id] = element(page);
@@ -123,7 +135,17 @@ async function dashboard(...replies) {
       selector === "[data-filter]" ? page.filters : [],
   };
   page.document = document;
-  vm.runInNewContext(asset("app.js"), {
+  const details = { open: false };
+  page.diagnostics.contains = () => false;
+  page.diagnostics.querySelector = (selector) =>
+    selector === "details" ? details : null;
+  page.diagBody = element(page);
+  page.diagBody.replaceChildren = () => (page.diagBody.innerHTML = "");
+  page.toggleDiagnostics = () => {
+    details.open = !details.open;
+    details.ontoggle();
+  };
+  const context = vm.createContext({
     AbortSignal: { timeout() {} },
     CSS: { escape: String },
     Date: class extends Date {
@@ -131,11 +153,16 @@ async function dashboard(...replies) {
     },
     clearTimeout: () => (page.timer = undefined),
     document,
-    fetch: async (path) => {
+    fetch: async (path, options) => {
       page.asked.push(path);
+      page.headers.push(options.headers);
       await settle(1);
       if (replies[0] === NEVER) return new Promise(() => {});
-      return { ok: replies.length > 0, json: async () => replies.shift() };
+      return {
+        ok: replies.length > 0,
+        headers: new Map(Object.entries(replies[0]?.headers || {})),
+        json: async () => replies.shift(),
+      };
     },
     navigator: {
       clipboard: { writeText: async (names) => (page.copied = names) },
@@ -144,9 +171,46 @@ async function dashboard(...replies) {
     setTimeout: (run, wait) => (page.timer = { run, wait }),
     window: { renderHistory: (cluster) => page.historyRequests.push(cluster) },
   });
+  vm.runInContext(asset("diagnostics.js"), context);
+  vm.runInContext(asset("app.js"), context);
   await settle();
   return page;
 }
+
+test("GPU comparisons load on expansion and lose a gap when one sample expires", async () => {
+  const page = await dashboard(
+    reading((data, node) => {
+      node("worker-03").devices[1].sampleAt = Date.parse(data.time) / 1000 - 65;
+    }),
+  );
+  assert.equal(page.diagnostics.hidden, false);
+  assert.match(page.diagnostics.textContent, /1 persistent gap/);
+  assert.equal(page.diagBody.innerHTML, "");
+  page.toggleDiagnostics();
+  assert.match(page.diagBody.textContent, /GPU 2 is 67 percentage points/);
+  assert.match(page.diagBody.textContent, /24% vs. 91% median/);
+  assert.match(page.diagBody.textContent, /3 consecutive readings/);
+  assert.equal(count(page.diagBody.innerHTML, 'class="low"'), 1);
+  page.now += 26000;
+  page.tick();
+  assert.doesNotMatch(page.diagnostics.textContent, /persistent gap/);
+  assert.match(
+    page.diagnostics.textContent,
+    /3 multi-GPU pods compared · 1 skipped/,
+  );
+  assert.doesNotMatch(page.diagBody.textContent, /train-iris-0/);
+  page.toggleDiagnostics();
+  assert.equal(page.diagBody.innerHTML, "");
+});
+
+test("GPU comparisons disappear during collection and after a failed refresh", async () => {
+  const page = await dashboard(reading());
+  await page.refresh(partial(1, ["worker-03"], 60), NEVER);
+  assert.equal(page.diagnostics.hidden, true);
+  const second = await dashboard(reading());
+  await second.refresh();
+  assert.equal(second.diagnostics.hidden, true);
+});
 
 test("demo totals, filters and copied node names", async () => {
   const page = await dashboard(reading());
@@ -680,4 +744,212 @@ test("a screen reader hears the result of a refresh it asked for", async () => {
   page.timer.run();
   await page.answer(reading(null, 120));
   assert.equal(page.said.textContent, "");
+});
+
+test("every page searches, counts and copies across the full dataset", async () => {
+  const many = reading((data, node) => {
+    const free = node("worker-01");
+    const mixed = node("worker-05");
+    data.nodes = Array.from({ length: 105 }, (_, i) => {
+      const row = structuredClone(i < 51 ? free : mixed);
+      row.name = "node-" + i;
+      for (const job of row.jobs) job.user = "person-" + i;
+      return row;
+    });
+  });
+  const page = await dashboard(many);
+  assert.match(page.matchSummary.textContent, /105 matching nodes/);
+  assert.equal(page.jobTotal.textContent, "108 pods");
+  assert.equal(count(page.nodes.innerHTML, "data-node="), 50);
+  assert.equal(count(page.jobRows.innerHTML, 'class="workgrid workrow"'), 50);
+  assert.equal(count(page.matches.innerHTML, "<li>"), 50);
+  assert.equal(page.nodesPager.children[1].textContent, "1–50 of 105");
+  page.nodesPager.children[2].onclick();
+  page.matchesPager.children[2].onclick();
+  page.jobRowsPager.children[2].onclick();
+  assert.match(page.nodes.innerHTML, /node-99/);
+  assert.match(page.matches.innerHTML, /node-99/);
+  assert.match(page.jobRows.innerHTML, /person-99/);
+  await page.copyMatches.onclick();
+  assert.equal(page.copied.split("\n").length, 105);
+  await page.copy.onclick();
+  assert.equal(page.copied.split("\n").length, 51);
+  page.nodeSearch.value = "NoDe-104";
+  page.nodeSearch.oninput();
+  assert.equal(count(page.nodes.innerHTML, "data-node="), 1);
+  assert.match(page.nodes.innerHTML, /node-104/);
+  assert.ok(page.nodesPager.hidden);
+  page.jobSearch.value = "PERSON-104";
+  page.jobSearch.oninput();
+  assert.equal(count(page.jobRows.innerHTML, 'class="workgrid workrow"'), 2);
+  assert.ok(page.jobRowsPager.hidden);
+  page.minGpus.value = "4";
+  page.minGpus.oninput();
+  assert.equal(page.matchesPager.children[1].textContent, "1–50 of 51");
+  page.matchesPager.children[2].onclick();
+  assert.equal(count(page.matches.innerHTML, "<li>"), 1);
+  page.matchesPager.children[2].onclick();
+  assert.equal(count(page.matches.innerHTML, "<li>"), 1);
+});
+
+test("focus and expanded details follow a node across page boundaries on refresh", async () => {
+  const initial = reading((data, node) => {
+    const base = node("worker-01");
+    data.nodes = Array.from({ length: 51 }, (_, i) => ({
+      ...base,
+      name: "node-" + i,
+    }));
+  });
+  const page = await dashboard(initial);
+  page.toggle("node-0");
+  const reversed = structuredClone(initial);
+  reversed.nodes.reverse();
+  await page.refresh(reversed);
+  assert.equal(page.focused, "node-0");
+  assert.equal(page.nodesPager.children[1].textContent, "51–51 of 51");
+  assert.match(page.nodes.innerHTML, /<table>/);
+  page.focused = undefined;
+  page.nodesPager.children[0].onclick();
+  assert.doesNotMatch(page.nodes.innerHTML, /<table>/);
+  page.nodesPager.children[2].onclick();
+  assert.match(page.nodes.innerHTML, /<table>/);
+});
+
+test("manual and automatic requests share cache age without extending freshness", async () => {
+  const initial = reading((data) => (data.headers = { "X-GPUpeek-Age": "44" }));
+  const page = await dashboard(initial);
+  assert.equal(page.timer.wait, 16000);
+  assert.equal(page.headers[0]["X-GPUpeek-Interval"], "60");
+  page.now += 77000;
+  page.document.hidden = true;
+  page.tick();
+  assert.match(page.sync.innerHTML, /Updated/);
+  page.document.hidden = false;
+  page.tick();
+  assert.match(page.sync.innerHTML, /Last read/);
+  await page.copy.onclick();
+  await page.copyScheduler.onclick();
+  assert.equal(page.copied, undefined);
+  await page.refresh(reading(null, 80));
+  assert.equal(page.headers[1]["X-GPUpeek-Interval"], "manual");
+  assert.match(page.sync.innerHTML, /Updated/);
+});
+
+test("successive revisions apply only changed rows in the server's new order", async () => {
+  const initial = partial(1, undefined, 60, (data) => {
+    data.headers = { "X-GPUpeek-Revision": "first" };
+  });
+  const delta = partial(2, [], 60, (data, node) => {
+    data.delta = true;
+    data.order = data.nodes.map((n) => n.name).reverse();
+    data.nodes = [node("worker-01")];
+    data.headers = { "X-GPUpeek-Revision": "second" };
+  });
+  const page = await dashboard(reading());
+  page.now += 60000;
+  await page.refresh(initial, delta, NEVER);
+  assert.equal(page.headers[2]["X-GPUpeek-Revision"], "first");
+  assert.equal(page.headers[3]["X-GPUpeek-Revision"], "second");
+  assert.equal(page.headers[3]["X-GPUpeek-Interval"], undefined);
+  assert.equal(count(page.nodes.innerHTML, "data-node="), 6);
+  assert.match(
+    page.nodes.innerHTML,
+    /data-node="worker-06".*data-node="worker-01"/,
+  );
+  assert.match(page.row("worker-02"), /Cached · 1 min ago/);
+  await page.copy.onclick();
+  assert.equal(page.copied, "worker-01");
+});
+
+test("an explicit timestamp expires between polls, including before a copy", async () => {
+  const page = await dashboard(
+    reading((data, node) => {
+      node("worker-01").devices[0].sampleAt = Date.parse(data.time) / 1000 - 65;
+    }),
+  );
+  page.now += 24000;
+  await page.copy.onclick();
+  assert.equal(page.copied, "worker-01\nworker-02");
+  page.now += 2000;
+  await page.copy.onclick();
+  assert.equal(page.copied, "worker-02");
+  page.tick();
+  assert.match(page.row("worker-01"), /Sample expired/);
+  assert.match(page.source.textContent, /5\/6 GPU nodes/);
+});
+
+test("activity evidence follows GPU identity through index reuse", async () => {
+  const busy = (uuid, seconds, age = 0) =>
+    reading((data, node) => {
+      const d = node("worker-01").devices[2];
+      Object.assign(d, {
+        uuid,
+        util: 0.9,
+        sampleAt: Date.parse(data.time) / 1000 - age,
+      });
+    }, seconds);
+  const page = await dashboard(busy("GPU-x", 0));
+  await page.refresh(busy("GPU-y", 60));
+  assert.equal(page.notice.textContent, "");
+  await page.refresh(busy("GPU-y", 120, 60));
+  assert.equal(page.notice.textContent, "");
+  await page.refresh(busy("GPU-y", 180));
+  assert.match(page.notice.textContent, /GPU 2 on worker-01/);
+});
+
+test("direct exporters show only activity, device labels and ages", async () => {
+  const initial = reading((data, node) => {
+    data.cluster = "direct:abc";
+    data.standalone = true;
+    const r = node("worker-01");
+    r.free = r.allocated = 0;
+    r.verified = false;
+    r.readAt = Date.parse(data.time) / 1000 - 4;
+    Object.assign(r.devices[0], {
+      state: "active",
+      util: 0.6,
+      pod: "team/test-job",
+      sampleAt: r.readAt - 20,
+    });
+    Object.assign(r.devices[1], { state: "quiet", util: 0 });
+    Object.assign(r.devices[2], { state: "active", util: 0.8, stale: true });
+    Object.assign(r.devices[3], { state: "unknown" });
+    data.nodes = [r];
+  });
+  const page = await dashboard(initial);
+  assert.ok(page.finder.hidden && page.workloads.hidden && page.copies.hidden);
+  assert.equal(page.notice.textContent, "");
+  assert.match(
+    text(page.summary.innerHTML),
+    /Active GPUs 1 \/ 4 1 quiet.*Reporting nodes 1 \/ 1.*Mean utilization 30%/,
+  );
+  page.toggle("worker-01");
+  assert.match(
+    page.row("worker-01"),
+    /Exporter read 4 s ago.*Sampled 24 s ago Active test-job team/,
+  );
+  assert.doesNotMatch(
+    page.nodes.innerHTML,
+    /Free|Allocated|Submitted by|Service account|Container UID/i,
+  );
+  assert.match(page.row("worker-01"), /GPU 2 Unknown/);
+  page.now += 15000;
+  page.tick();
+  assert.match(page.row("worker-01"), /Sampled 39 s ago/);
+  const outage = structuredClone(initial);
+  outage.time = new Date(page.now).toISOString();
+  Object.assign(outage.nodes[0], {
+    ready: false,
+    devices: [],
+    total: 0,
+    telemetry: "No readings",
+  });
+  await page.refresh(outage);
+  assert.match(page.notice.textContent, /No current readings/);
+  assert.match(page.row("worker-01"), /Cached.*GPU 1 Unknown/);
+  assert.doesNotMatch(page.said.textContent, /free/);
+  await page.refresh(reading(null, 60));
+  assert.equal(page.finder.hidden, false);
+  assert.equal(page.workloads.hidden, false);
+  assert.equal(page.copies.hidden, false);
 });

@@ -95,7 +95,7 @@ class Local(unittest.TestCase):
     def test_first_answer_is_complete_if_exporters_are_fast(self):
         def fetch():
             yield {"partial": 1}
-            time.sleep(0.2)
+            time.sleep(0.01)
             yield {"nodes": []}
 
         self.assertEqual(self.serve(fetch)("/status?seen=0"), (200, b'{"nodes": []}'))

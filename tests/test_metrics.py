@@ -1,4 +1,3 @@
-import json
 import sqlite3
 import unittest
 from contextlib import closing
@@ -36,8 +35,10 @@ class Metrics(unittest.TestCase):
             self.assertEqual(result["dcgm"][field], dict(samples=2, mean=mean, peak=peak))
         with closing(sqlite3.connect(self.path)) as db:
             raw = db.execute("SELECT payload FROM samples").fetchone()[0]
-            self.assertEqual(json.loads(raw), self.data)
-            self.assertNotIn("estimated_gpu_hours", raw)
+            self.assertIsInstance(raw, bytes)
+            stored = history.decode_payload(raw)
+            self.assertEqual(stored, self.data)
+            self.assertNotIn("estimated_gpu_hours", stored)
 
     def test_per_metric_counts_exclude_missing_but_keep_zero(self):
         first, second, free, _ = self.node["devices"]

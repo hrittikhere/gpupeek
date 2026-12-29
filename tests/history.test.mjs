@@ -15,6 +15,8 @@ function harness() {
   function element(id) {
     let html = "";
     const node = {
+      id,
+      children: [],
       hidden: true,
       attributes: new Map(),
       setAttribute(name, value) {
@@ -28,6 +30,8 @@ function harness() {
       },
       set innerHTML(value) {
         html = value;
+        if (value.includes("aria-controls="))
+          this.children = [element(), element(), element()];
         if (id === "history" || id === "historyBody")
           for (const [, child] of value.matchAll(/\bid="(\w+)"/g))
             elements.set(child, element(child));
@@ -67,7 +71,9 @@ function harness() {
     document: { getElementById: get },
     $: get,
     icon: () => "",
-    AbortSignal: { timeout() {} },
+    AbortController,
+    setTimeout,
+    clearTimeout,
     fetch: (path) =>
       new Promise((resolve) => {
         requests.push({
@@ -87,7 +93,18 @@ function harness() {
     get,
     requests,
     range: (value) => buttons.find((b) => Number(b.dataset.window) === value),
-    open: () => window.renderHistory("demo"),
+    render: (...args) => window.renderHistory(...args),
+    toggle: (open) => {
+      const details = get("historyView");
+      details.open = open;
+      return details.ontoggle();
+    },
+    open: (direct = false) => {
+      window.renderHistory("demo", direct, true);
+      const details = get("historyView");
+      details.open = true;
+      return details.ontoggle();
+    },
   };
 }
 
@@ -117,7 +134,7 @@ test("disabled history hides the section and an empty report explains how sample
   await pending;
   assert.equal(page.get("history").hidden, true);
 
-  const next = page.open();
+  const next = page.render("demo");
   page.requests[1].respond(report());
   await next;
   assert.equal(page.get("history").hidden, false);
@@ -170,7 +187,7 @@ test("history escapes submitters, sources, pod names and nodes", async () => {
     }),
   );
   await pending;
-  const html = page.get("historyBody").innerHTML;
+  const html = page.get("hours").innerHTML + page.get("reservations").innerHTML;
   assert.doesNotMatch(html, /<img/);
   assert.equal(
     html.split("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;").length - 1,
@@ -202,4 +219,78 @@ test("only the latest chosen time range can update the panel", async () => {
   await initial;
   assert.match(page.get("historyState").innerHTML, /^24 hours/);
   assert.equal(page.get("history").hidden, false);
+});
+
+test("collapsed history does no work and discards late results", async () => {
+  const page = harness();
+  page.render("demo", false, false);
+  assert.equal(page.get("history").hidden, true);
+  page.render("demo", false, true);
+  page.render("demo", false, true);
+  assert.equal(page.requests.length, 0);
+  const pending = page.toggle(true);
+  assert.equal(page.requests.length, 1);
+  page.toggle(false);
+  page.requests[0].respond(report({ series: [sample(900, 20)] }));
+  await pending;
+  page.render("demo", false, true);
+  assert.equal(page.requests.length, 1);
+  assert.equal(page.get("historyBody").innerHTML, "");
+});
+
+test("history tables page separately, keeping all idle pods in the count", async () => {
+  const page = harness();
+  const pending = page.open();
+  page.requests[0].respond(
+    report({
+      series: [sample(900, 10)],
+      users: Array.from({ length: 52 }, (_, i) => ({ user: "person-" + i })),
+      idle: Array.from({ length: 61 }, (_, i) => ({
+        pod: "run-" + i,
+        node: "node",
+        sustained: i >= 10,
+      })),
+    }),
+  );
+  await pending;
+  assert.equal(page.get("hoursPager").children[1].textContent, "1–50 of 52");
+  assert.equal(
+    page.get("reservationsPager").children[1].textContent,
+    "1–50 of 61",
+  );
+  assert.match(page.get("historyState").innerHTML, /51 sustained idle pods/);
+  assert.doesNotMatch(page.get("hours").innerHTML, /person-51/);
+  assert.doesNotMatch(page.get("reservations").innerHTML, /run-0</);
+  page.get("hoursPager").children[2].onclick();
+  assert.match(page.get("hours").innerHTML, /person-51/);
+  page.get("reservationsPager").children[2].onclick();
+  assert.match(page.get("reservations").innerHTML, /run-0</);
+  assert.equal(page.requests.length, 1);
+});
+
+test("direct history uses compact charts and leaves out reservations", async () => {
+  const page = harness();
+  const pending = page.open(true);
+  assert.equal(page.requests[0].path, "/charts?minutes=15");
+  page.requests[0].respond({
+    enabled: true,
+    now: 900,
+    columns: ["ts", "free", "allocated", "utilPct", "gpuCount", "utilCount"],
+    rows: [
+      [780, null, null, 44, 4, 4],
+      [840, null, null, null, null, null],
+      [900, null, null, 12, 4, 3],
+    ],
+  });
+  await pending;
+  assert.equal(page.get("sampleIndex").max, 1);
+  assert.equal(page.get("trends").children.length, 3);
+  assert.doesNotMatch(
+    page.get("historyBody").innerHTML,
+    /reservations|submitter/,
+  );
+  assert.doesNotMatch(page.get("trends").innerHTML, /Free GPUs/);
+  const card = page.get("trends").children[0];
+  assert.equal(card.querySelector("b").textContent, "12.0%");
+  assert.equal(card.querySelector("small").textContent, "3/4 GPUs");
 });
