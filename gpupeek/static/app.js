@@ -93,7 +93,6 @@ let data = null,
 const opened = new Set(),
   strays = new Map(),
   deviceCache = new Map(),
-  linkCache = new Map(),
   nodeMessages = new Map(),
   copyLabels = {
     copy: "Copy fully free nodes (DCGM verified)",
@@ -261,13 +260,6 @@ function status() {
       list(used) +
         (used.length === 1 ? " is" : " are") +
         " flagged for activity without a pod. A fresh device reading is needed to clear the warning.",
-    );
-  const cabled = data.nodes.filter((n) => portIssues(n).length);
-  if (cabled.length)
-    notes.push(
-      "InfiniBand or RoCE ports on " +
-        list(cabled) +
-        " differ from those of their peers. Expand the node to see which.",
     );
   // One reading can fall between the start of a pod and its appearance in DCGM.
   const unclear = gpuNodes().filter(
@@ -677,88 +669,6 @@ $("jobSearch").oninput = () => {
   pages.delete("jobRows");
   workloads();
 };
-const linkStates = ["", "Down", "Initializing", "Armed", "Active", "Active"],
-  linkLayers = [
-    "",
-    "sleep",
-    "polling",
-    "disabled",
-    "training",
-    "link up",
-    "error recovery",
-    "test",
-  ];
-const portIssues = (n) => n.links?.issues ?? [];
-function ports(r) {
-  const l = r.links;
-  if (!l) return "";
-  const cols = ["Port", "State", "Rate", "Link lost", "Errors", "Adapter"];
-  const count = (v) => (v == null ? "—" : esc(v));
-  const rows = l.ports
-    .map((p) => {
-      const cells = [
-        esc(p.device) + " port " + esc(p.port),
-        p.up == null
-          ? "Unknown"
-          : esc(linkStates[p.state] || "Unknown") +
-            (p.up
-              ? ""
-              : "<small>Physical link · " +
-                esc(linkLayers[p.physical] || "unknown") +
-                "</small>"),
-        p.rate ? esc(+((p.rate * 8) / 1e9).toFixed(1)) + " Gb/s" : "—",
-        count(p.downed) +
-          (p.recoveries
-            ? "<small>" + esc(p.recoveries) + " recoveries</small>"
-            : ""),
-        count(p.symbolErrors) +
-          " symbol<small>" +
-          count(p.receiveErrors) +
-          " receive</small>",
-        p.adapter || p.firmware
-          ? esc(p.adapter || "—") +
-            (p.firmware
-              ? "<small>Firmware " + esc(p.firmware) + "</small>"
-              : "")
-          : "—",
-      ];
-      return (
-        "<tr>" +
-        cells
-          .map((v, i) => '<td data-label="' + cols[i] + '">' + v + "</td>")
-          .join("") +
-        "</tr>"
-      );
-    })
-    .join("");
-  const verdict = l.pending
-    ? "Reading InfiniBand and RoCE ports…"
-    : l.note
-      ? esc(l.note)
-      : l.peers == null
-        ? "Too few nodes with this GPU model report ports to compare them."
-        : l.issues.length
-          ? ""
-          : "These ports match those of " +
-            countLabel(l.peers, "other node") +
-            " with this GPU model.";
-  return (
-    "<p>InfiniBand and RoCE ports" +
-    (l.readAt == null ? "" : " · node exporter read " + ageAt(l.readAt)) +
-    "</p>" +
-    (verdict ? "<p>" + verdict + "</p>" : "") +
-    portIssues(r)
-      .map((i) => '<p class="issue">' + esc(i.text) + "</p>")
-      .join("") +
-    (rows
-      ? '<table class="ports"><thead><tr>' +
-        cols.map((c) => "<th>" + c + "</th>").join("") +
-        "</tr></thead><tbody>" +
-        rows +
-        "</tbody></table>"
-      : "")
-  );
-}
 function detail(r) {
   const direct = data.standalone;
   const age = cachedAge(r);
@@ -880,7 +790,6 @@ function detail(r) {
         rows +
         "</tbody></table>"
       : "") +
-    ports(r) +
     "</div>"
   );
 }
@@ -1000,12 +909,6 @@ function drawRows() {
             n.total +
             " not allocatable</span>"
           : "";
-      const differs = portIssues(n).length
-        ? '<span class="sub">' +
-          countLabel(portIssues(n).length, "port") +
-          (portIssues(n).length === 1 ? " differs" : " differ") +
-          " from peers</span>"
-        : "";
       const problem = direct
         ? n.pending
           ? "Reading"
@@ -1030,7 +933,7 @@ function drawRows() {
           ? "Activity unknown"
           : "Not counted"
         : `${value} of ${gpus(total)} ${direct ? "active" : "free"}`;
-      return `<div class="item"><button class="grid row" data-node="${esc(n.name)}" aria-expanded="${open}"><span class="flex node">${icon("server", 18)}${esc(n.name)}</span><span class="health ${problem ? "bad" : ""}"><i></i>${esc(problem || (direct ? "Reporting" : "Ready"))}</span><span class="devices">${chips}${lost}${differs}</span><span class="count align" aria-label="${label}">${count}</span><span class="arrow">${icon("arrow")}</span></button>${open ? detail(n) : ""}</div>`;
+      return `<div class="item"><button class="grid row" data-node="${esc(n.name)}" aria-expanded="${open}"><span class="flex node">${icon("server", 18)}${esc(n.name)}</span><span class="health ${problem ? "bad" : ""}"><i></i>${esc(problem || (direct ? "Reporting" : "Ready"))}</span><span class="devices">${chips}${lost}</span><span class="count align" aria-label="${label}">${count}</span><span class="arrow">${icon("arrow")}</span></button>${open ? detail(n) : ""}</div>`;
     }),
     query
       ? "No nodes match this search and filter."
@@ -1136,17 +1039,11 @@ function keepDevices(next, observedAt) {
   if (next.cluster !== data?.cluster) {
     opened.clear();
     deviceCache.clear();
-    linkCache.clear();
     nodeMessages.clear();
   }
   if (next.partial && complete?.cluster === next.cluster)
     next.unsaved = complete.unsaved;
   next.nodes = next.nodes.map((n) => {
-    // Nodes are compared once all have answered. Until then the last
-    // comparison stands.
-    if (n.links && !next.partial) linkCache.set(n.name, n.links);
-    else if (n.links && linkCache.has(n.name))
-      n = { ...n, links: linkCache.get(n.name) };
     const old = deviceCache.get(n.name);
     if (!n.pending) nodeMessages.set(n.name, n.telemetry);
     else if (!n.telemetry && nodeMessages.has(n.name))

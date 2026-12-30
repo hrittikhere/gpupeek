@@ -4,7 +4,7 @@ Find available GPUs, inspect a pod's devices side by side and see which GPU is f
 
 | Mode | What you can see | Requirements |
 | --- | --- | --- |
-| [Kubernetes](#connect-to-a-cluster) | Free GPU indices, job placement, pods, submitter evidence, DCGM telemetry and optional [InfiniBand and RoCE port state](#optional-infiniband-and-roce-port-check) | `kubectl`, cluster access and DCGM Exporter for device details |
+| [Kubernetes](#connect-to-a-cluster) | Free GPU indices, job placement, pods, submitter evidence and DCGM telemetry | `kubectl`, cluster access and DCGM Exporter for device details |
 | [Direct DCGM](#connect-directly-to-dcgm-exporter) | Device activity, VRAM, temperature, power, NVLink and available workload labels | One reachable exporter URL per node |
 | [Offline demo](#try-it-in-30-seconds) | A fictional cluster, usage history and a multi-GPU performance gap | Python only |
 
@@ -88,12 +88,6 @@ GPUpeek withholds what it cannot verify and gives the reason when you expand the
 - the tolerations a pod needs to run on a tainted node
 
 See [how availability works](#how-availability-works) for the exact rules.
-
-### Check InfiniBand and RoCE links against peers
-
-Start with `--infiniband` to read the ports of each GPU node from its node exporter. GPUpeek names a port that is down, missing or slower on one node while the other nodes with the same GPU model have it up. Try it on fictional adapters with `python3 -m gpupeek --demo --infiniband`. There `worker-04` has lost one link, and one port of `worker-06` runs at 100 Gb/s where its peers run at 400 Gb/s.
-
-The check reads port state only. See [what it can and cannot show](#optional-infiniband-and-roce-port-check).
 
 ### Find out who submitted a workload
 
@@ -230,27 +224,12 @@ On Windows use `.venv\Scripts\Activate.ps1` in PowerShell. Each command below al
 | Collect one JSON reading for a script | `gpupeek --once` |
 | Collect history in the background and keep seven days | `gpupeek --history usage.sqlite --retention-days 7` |
 | Reuse Kubernetes inventory between refreshes, for large or distant clusters | `gpupeek --watch` |
-| Check InfiniBand and RoCE ports on GPU nodes | `gpupeek --infiniband --node-exporter-namespace monitoring` |
 | Read an exporter without Kubernetes | `gpupeek --endpoint compute-1=http://127.0.0.1:9400/metrics` |
 | Start without opening a browser | `gpupeek --no-browser` |
 
 ### Optional inventory watches
 
 Use `--watch` on large clusters to keep a compact in-memory index of nodes, GPU workloads and exporters. It needs the additional `watch` verb on nodes and pods across namespaces. A disconnected or expired stream triggers a fresh list on the next read. GPUpeek also relists after 125 seconds without an event or bookmark. If watch access is denied, GPUpeek keeps listing normally and retries the watch later. The default mode needs only list access for inventory. [Kubernetes API watches](https://kubernetes.io/docs/reference/using-api/api-concepts/#efficient-detection-of-changes)
-
-### Optional InfiniBand and RoCE port check
-
-With `--infiniband`, GPUpeek reads the InfiniBand collector of [node exporter](https://github.com/prometheus/node_exporter#collectors) on every node that has GPUs. The collector is on by default. It reports each port under `/sys/class/infiniband`, which includes the RoCE ports of the same adapters. Node exporter does not say which of the two a port is.
-
-- **Discovery.** GPUpeek looks for running pods with names, container names or app labels containing `node-exporter`. It reads one per node on port 9100, or on `--node-exporter-port`. If other people can create pods in the cluster, set `--node-exporter-namespace` to the namespace you trust.
-- **Access.** The account needs permission to get `pods/proxy` in the node exporter's namespace. Create and bind the `gpupeek-telemetry` role [below](#access-requirements) in that namespace as well. Reads go through the same `kubectl proxy` as DCGM reads, with the same limits and without following redirects. GPUpeek asks for this one collector with `/metrics?collect[]=infiniband`.
-- **Up.** A port counts as up in state 4 (active) with physical state 5 (link up). A dual-port adapter often has one cable, so a port that is down is no fault by itself.
-- **Comparison.** Each node is compared with the other nodes that have the same GPU model and reported ports in the same reading. At least two others are needed. GPUpeek names a port that is missing or not active when the same device and port number is up on at least two of the others and on two thirds of them. It names a port that is up at a lower rate than the rate that two thirds of those share. Device names such as `mlx5_0` must mean the same adapter on each node for this to hold.
-- **Timing.** Ports appear as each node exporter answers. Nodes are compared once all have answered or run out of time, and the page keeps the last comparison while a refresh is under way. Port reads use at most 8 requests at a time, apart from the 32 for DCGM reads.
-
-Expand a node for the reason when its ports are missing. A GPU node without a node exporter says so. A node exporter with the collector turned off says so. One that expects its own login, for example behind kube-rbac-proxy, cannot be read this way and shows the HTTP status. A port in state 2 (initializing) with a physical link is usually waiting for a subnet manager.
-
-**What the check cannot show.** GPUpeek sends no traffic and runs nothing on a node. A port that is up says nothing about the far end. The check cannot establish that two nodes reach each other, that they share a partition, or that a workload uses RDMA and not TCP. `--infiniband` works with `--watch` and `--history`, and not with `--endpoint` or `--no-metrics`.
 
 ### Access requirements
 
@@ -425,34 +404,6 @@ GPUpeek reads the following subset of [NVIDIA DCGM Exporter metrics](https://git
 | `historyEnabled` | Whether the server offers a recorded or simulated timeline |
 
 GPUpeek prefers whole-device samples over virtual per-pod duplicates and current metric names over legacy aliases at the same scope. Conflicting device IDs and mismatched pod UIDs prevent verification. Explicit timestamps over 90 seconds old or more than 5 seconds ahead are rejected. Repeated timestamps cannot establish sustained zero utilization. Read time is shown separately where sample time is available.
-
-### InfiniBand and RoCE ports
-
-With `--infiniband`, a GPU node with a node exporter has `nodes[].links`. The first column omits the common `node_infiniband_` prefix of the [node exporter metrics](https://github.com/prometheus/node_exporter/blob/master/collector/infiniband_linux.go). Stored fields live in `links.ports[]`.
-
-| Node exporter metric | Stored field | Meaning |
-| --- | --- | --- |
-| Labels `device`, `port` | `device`, `port` | Adapter name such as `mlx5_0` and its port number |
-| `state_id` | `state` | 1 down, 2 initializing, 3 armed, 4 active, 5 active deferred |
-| `physical_state_id` | `physical` | 1 sleep, 2 polling, 3 disabled, 4 training, 5 link up, 6 error recovery, 7 test |
-| `rate_bytes_per_second` | `rate` in bytes/s | The page shows rate × 8 ÷ 10⁹ as Gb/s |
-| `link_downed_total` | `downed` | Times the link went down, as a running total |
-| `link_error_recovery_total` | `recoveries` | Times the link recovered from an error |
-| `symbol_error_total` | `symbolErrors` | Symbol errors on the link |
-| `port_errors_received_total` | `receiveErrors` | Packets received with errors |
-| `info`, labels `hca_type` and `firmware_version` | `adapter`, `firmware` | Adapter type and firmware version, when reported |
-| Derived | `up` | True for state 4 with physical state 5. Absent without both readings. |
-| Derived | `conflict` | The node exporter gave two values for one reading. The port has no other fields and no verdict. |
-
-| Field in `links` | Meaning |
-| --- | --- |
-| `pending` | The node exporter has not answered yet. Only in partial readings. |
-| `note` | Why there are no ports, or empty |
-| `readAt` | Unix seconds when GPUpeek received the ports |
-| `peers` | Number of other nodes this node was compared with. Absent when there were fewer than two. |
-| `issues[]` | `device`, `port`, `problem` (`down`, `missing` or `slow`) and a sentence in `text` |
-
-A saved history snapshot includes these fields. Charts, GPU-hours and idle detection do not use them.
 
 ### Kubernetes fields and calculated status
 
