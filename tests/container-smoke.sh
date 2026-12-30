@@ -42,6 +42,7 @@ mv "$data/usage.sqlite" "$data/back.sqlite"
 gpupeek --report "$data/back.sqlite" >/dev/null
 rows='import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT count(*) FROM samples").fetchone()[0])'
 before=$(python3 -c "$rows" "$data/back.sqlite")
+sleep 1
 gpupeek --demo --once --history "$data/back.sqlite" >/dev/null
 test "$before" -ge 2 && test "$(python3 -c "$rows" "$data/back.sqlite")" -gt "$before"
 
