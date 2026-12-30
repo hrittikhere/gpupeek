@@ -83,6 +83,12 @@ def run():
         "--port", type=port_number, default=8794, help="Local HTTP port (default: 8794)"
     )
     parser.add_argument(
+        "--listen",
+        default="127.0.0.1",
+        metavar="IPV4",
+        help="Address to listen on (default: 127.0.0.1). Meant for containers: there is no login",
+    )
+    parser.add_argument(
         "--no-browser", action="store_true", help="Print the URL without opening a browser"
     )
     parser.add_argument("--once", action="store_true", help="Print one JSON snapshot and exit")
@@ -227,9 +233,9 @@ def run():
         return chart_data(options.history, context, minutes, int(time.time()), dcgm_only)
 
     try:
-        server = create_server(options.port, readings, timeline, charts)
+        server = create_server(options.port, readings, timeline, charts, options.listen)
     except OSError:
-        parser.error(f"Cannot bind 127.0.0.1:{options.port}. Try another --port.")
+        parser.error(f"Cannot bind {options.listen}:{options.port}. Try another --port.")
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"GPUpeek at {url}   Press Ctrl-C to stop.", flush=True)
     with server, options.inventory or contextlib.nullcontext():

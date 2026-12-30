@@ -90,6 +90,10 @@ class CommandLine(unittest.TestCase):
             code, _, _ = self.run_cli("--context", "lab", "--once")
         self.assertIn("cannot read this cluster", code)
 
+    def port(self):
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            return free.getsockname()[1]
+
     def test_failed_history_write_keeps_the_reading(self):
         args = "--demo", "--history", self.folder / "db"
         full = patch.object(history, "record", side_effect=sqlite3.OperationalError("disk is full"))
@@ -105,6 +109,21 @@ class CommandLine(unittest.TestCase):
         with full, contextlib.redirect_stderr(io.StringIO()):
             (reading,) = fetch()
             self.assertTrue(reading["unsaved"])
+
+    def test_listens_on_loopback_unless_told_otherwise(self):
+        for args, address in (((), "127.0.0.1"), (("--listen", "0.0.0.0"), "0.0.0.0")):
+            servers, create = [], cli.create_server
+
+            def bind_only(*args):
+                servers.append(create(*args))
+                raise OSError  # The address is known. Nothing has to be served.
+
+            with patch.object(cli, "create_server", side_effect=bind_only):
+                code, _, err = self.run_cli("--demo", "--no-browser", "--port", self.port(), *args)
+            self.addCleanup(servers[0].server_close)
+            self.assertEqual(servers[0].server_address[0], address)
+            self.assertEqual(code, 2)
+            self.assertIn(f"Cannot bind {address}:", err)
 
     def test_missing_folder_or_file_is_named(self):
         path = self.folder / "typo" / "file"
@@ -124,8 +143,7 @@ class CommandLine(unittest.TestCase):
 
     def test_browser_in_the_foreground(self):
         """w3m and lynx run in the terminal until the user quits, and need the page meanwhile."""
-        with socket.create_server(("127.0.0.1", 0)) as free:
-            port = free.getsockname()[1]
+        port = self.port()
         opened, quit_browser = threading.Event(), threading.Event()
         self.addCleanup(quit_browser.set)
 

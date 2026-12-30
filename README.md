@@ -20,6 +20,12 @@ python3 -m gpupeek --demo
 
 Open [127.0.0.1:8794](http://127.0.0.1:8794/) if your browser doesn't open automatically. Press Ctrl-C to stop.
 
+Without Python, run the same demo from the [container image](#run-in-a-container).
+
+```sh
+docker run --rm -p 127.0.0.1:8794:8794 ghcr.io/hrittikhere/gpupeek --demo
+```
+
 ## Features
 
 All screenshots use fictional data. The Kubernetes views come from `--demo`. The direct view uses [local example exporters](benchmarks/exporter.py).
@@ -262,6 +268,71 @@ GPUpeek discovers running pods by names, container names or app labels containin
 
 Anyone who can create a pod can give it an exporter's name, so GPUpeek does not trust exporter replies. `kubectl get --raw` would follow a redirect from such a pod and send your token to its target. GPUpeek instead reads exporters through a `kubectl proxy` that runs only during a refresh and accepts only exporter metrics paths. It listens on a Unix socket that only your user can open. On Windows it is a loopback port that answers only under a random path, which other local users cannot guess. GPUpeek never follows a redirect and shows no telemetry for that node. The numbers are still whatever a pod reports, so `--exporter-namespace` remains the way to say which exporters you trust.
 
+## Run in a container
+
+The image `ghcr.io/hrittikhere/gpupeek` contains GPUpeek and `kubectl` for `linux/amd64` and `linux/arm64`. Options after the image name are the same as for `gpupeek`. Open [127.0.0.1:8794](http://127.0.0.1:8794/) once it is running.
+
+**Keep `127.0.0.1:` in `-p`.** The dashboard has no login, and `-p 8794:8794` would offer it to your network.
+
+| Tag | Contents |
+| --- | --- |
+| `latest`, `X.Y.Z`, `X.Y` | Releases |
+| `edge` | The current `main` branch |
+
+### Kubernetes
+
+Mount your kubeconfig read-only. `--user` lets the container read a file that only you can open.
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$HOME/.kube/config:/kube/config:ro" \
+  -p 127.0.0.1:8794:8794 \
+  ghcr.io/hrittikhere/gpupeek
+```
+
+Add `--context NAME` at the end to choose a context. Two kinds of kubeconfig need more than this:
+
+- **Login helpers and separate certificate files.** The image has no `aws`, `gke-gcloud-auth-plugin`, `kubelogin` or similar programs, and it cannot see files that the kubeconfig refers to by path. Use a kubeconfig with an embedded token or certificate, or run GPUpeek without a container.
+- **Clusters on `127.0.0.1`, such as kind.** Inside a container that address is the container itself. On Linux, replace `-p` with `--network host` and add `--listen 127.0.0.1` after the image name. Without `--listen`, host networking would offer the dashboard to your network.
+
+### Usage history
+
+Mount a folder at `/data`, which is the working directory.
+
+```sh
+mkdir -p gpupeek-data
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$HOME/.kube/config:/kube/config:ro" \
+  -v "$PWD/gpupeek-data:/data" \
+  -p 127.0.0.1:8794:8794 \
+  ghcr.io/hrittikhere/gpupeek --history usage.sqlite --retention-days 7
+```
+
+### Direct DCGM
+
+No kubeconfig is needed. Use an exporter address that the container can reach.
+
+```sh
+docker run --rm -p 127.0.0.1:8794:8794 ghcr.io/hrittikhere/gpupeek \
+  --endpoint compute-1=http://compute-1.example:9400/metrics
+```
+
+### One JSON reading
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$HOME/.kube/config:/kube/config:ro" \
+  ghcr.io/hrittikhere/gpupeek --once
+```
+
+### Verify the image
+
+Each published image has a signed record of the workflow and commit that built it.
+
+```sh
+gh attestation verify oci://ghcr.io/hrittikhere/gpupeek:latest --repo hrittikhere/gpupeek
+```
+
 ## How availability works
 
 - **Free** counts allocatable `nvidia.com/gpu` units remaining after bound, nonterminal pod requests. GPUpeek excludes unready, cordoned and deleting nodes, and nodes with a `NoSchedule` or `NoExecute` taint. CPU, memory, affinity and quotas can still prevent scheduling. Only pods that your account can list count. If several clusters use the same nodes, treat free counts as an upper limit.
@@ -431,7 +502,7 @@ gpupeek --context research --once --history usage.sqlite > /dev/null
 
 ## Privacy and troubleshooting
 
-The web server listens on IPv4 loopback only. Anyone with access to that local port can read the dashboard. To open it from another machine, start GPUpeek with `--no-browser` and forward the port, for example with `ssh -L 8794:127.0.0.1:8794 server`. Treat cluster names, snapshots, audit files and history databases as private. Keep them out of source control. The screenshots in this README use only fictional workloads.
+The web server listens on IPv4 loopback only, unless you change `--listen`. The [container image](#run-in-a-container) listens on all of its own addresses, so there `-p` decides who can connect. Anyone with access to that local port can read the dashboard. To open it from another machine, start GPUpeek with `--no-browser` and forward the port, for example with `ssh -L 8794:127.0.0.1:8794 server`. Treat cluster names, snapshots, audit files and history databases as private. Keep them out of source control. The screenshots in this README use only fictional workloads.
 
 If a refresh fails, the page marks its last reading as stale, and the terminal shows the message from `kubectl`. If only device metrics are missing, expand a node to see why. The Kubernetes exporter round has a shared deadline of 15 to 30 seconds after the proxy starts. Unready nodes get up to 3 seconds. Direct mode uses a 15-second round. Healthy exporters get priority, and a portion of the available requests is reserved for recovery checks. GPUpeek remembers when a Kubernetes exporter requires HTTPS and negotiates gzip with an 8 MiB limit on both wire and expanded replies. When `kubectl proxy` cannot start, GPUpeek prints the reason. If your `kubectl` has a temporary folder of its own, set `TMPDIR` to a folder that both can use.
 
