@@ -8,7 +8,7 @@ Find available GPUs, inspect a pod's devices side by side and see which GPU is f
 | [Direct DCGM](#connect-directly-to-dcgm-exporter) | Device activity, VRAM, temperature, power, NVLink and available workload labels | One reachable exporter URL per node |
 | [Offline demo](#try-it-in-30-seconds) | A fictional cluster, usage history and a multi-GPU performance gap | Python only |
 
-[See the v0.3.0 benchmarks](#performance-benchmarks) · [Metric reference](#metric-reference) · [Local history](#record-usage-locally)
+[See the v0.3.0 benchmarks](#performance-benchmarks) · [Metric reference](#metric-reference) · [Run in a container](#run-in-a-container) · [Local history](#record-usage-locally) · [Move the history](#move-the-history)
 
 ## Try it in 30 seconds
 
