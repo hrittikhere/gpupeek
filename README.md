@@ -308,6 +308,8 @@ docker run --rm --user "$(id -u):$(id -g)" \
   ghcr.io/hrittikhere/gpupeek --history usage.sqlite --retention-days 7
 ```
 
+You can bring an existing database, or take this one elsewhere. See [Move the history](#move-the-history).
+
 ### Direct DCGM
 
 No kubeconfig is needed. Use an exporter address that the container can reach.
@@ -440,6 +442,22 @@ python3 -m gpupeek --report usage.sqlite
 The example removes samples older than seven days for the selected context on each write. Omit `--retention-days` to keep existing rows. Deleting rows lets SQLite reuse space and may leave the file size unchanged.
 
 The plain `--demo` dashboard generates a fictional timeline in memory. Running `--demo --history demo.sqlite` instead shows only the demo samples you actually record. No simulated backlog is written.
+
+### Move the history
+
+The history is one SQLite file. You can move it to another folder or computer, or between a local installation and the [container](#usage-history), and the timeline continues.
+
+1. Stop GPUpeek with Ctrl-C or `docker stop`. Do not let two running copies write to the same file.
+2. Move the file. For the container, put it in the folder that you mount at `/data`.
+3. Start GPUpeek with `--history` and the new path. Use the same GPUpeek version or a newer one.
+
+The time in between stays a gap in the charts. Readings belong to the name of the Kubernetes context, so **keep the context name the same**. After a rename the old readings stay in the file but the dashboard no longer shows them. `kubectl config rename-context` restores the name. In direct mode they belong to the `--endpoint` names and URLs, so changing an address starts a new timeline.
+
+To copy the file without stopping GPUpeek, let SQLite make the copy.
+
+```sh
+python3 -c 'import sqlite3, sys; a, b = map(sqlite3.connect, sys.argv[1:]); a.backup(b)' usage.sqlite copy.sqlite
+```
 
 ### How to read the charts and tables
 
