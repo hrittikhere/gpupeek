@@ -1,4 +1,4 @@
-"""A loopback-only dashboard with an explicit asset allowlist."""
+"""A dashboard that is loopback-only by default, with an explicit asset allowlist."""
 
 import gzip
 import json
@@ -193,7 +193,7 @@ class ConcurrentReads:
                 del self.pending[key]
 
 
-def create_server(port, fetch, timeline=None, charts=None):
+def create_server(port, fetch, timeline=None, charts=None, listen="127.0.0.1"):
     cache = Cache(fetch)
     requests = ConcurrentReads()
 
@@ -277,6 +277,6 @@ def create_server(port, fetch, timeline=None, charts=None):
         def log_message(self, *args):
             pass
 
-    server = Server(("127.0.0.1", port), Handler)
+    server = Server((listen, port), Handler)
     server.cache = cache
     return server
