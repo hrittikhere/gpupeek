@@ -109,7 +109,7 @@ def host_names(n):
 
 @contextlib.contextmanager
 def gateway(context, port, owner):
-    """Run kubectl proxy for one refresh. It accepts nothing but exporter reads.
+    """Run kubectl proxy. It accepts nothing but exporter reads.
 
     The port is a number, or several numbers when node exporters are read as well.
 
@@ -142,6 +142,82 @@ def gateway(context, port, owner):
         if "unknown flag" not in output:
             break  # Without its path, the URL can lead to a server that must not get the token
     raise OSError(f"kubectl proxy did not start. {output[-200:]}".strip())
+
+
+class Gateways:
+    """Keep the gateway of one refresh for the next, while a dashboard is running.
+
+    A new connection to a distant cluster is slow until it has carried some data. Only one refresh
+    uses a gateway at a time. One that may no longer work is closed, never offered again.
+    """
+
+    IDLE = 330  # Seconds. The page refreshes every five minutes at most.
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.kept = None
+        self.closed = False
+        self.doubtful = set()
+
+    @staticmethod
+    def answers(address):
+        kind = socket.AF_UNIX if isinstance(address, str) else socket.AF_INET
+        with socket.socket(kind) as probe:
+            probe.settimeout(1)
+            return probe.connect_ex(address) == 0
+
+    def distrust(self, gate):
+        """Do not keep this gateway. A new one reads the kubeconfig and connects again."""
+        self.doubtful.add(gate)
+
+    @contextlib.contextmanager
+    def __call__(self, context, port, owner):
+        wanted = context, port
+        with self.lock:
+            kept, self.kept = self.kept, None
+        if kept:
+            made_for, opened, gate, used, timer = kept
+            timer.cancel()
+            # Wall time also counts while a laptop sleeps, which ends connections silently.
+            fresh = 0 <= time.time() - used < self.IDLE
+            if made_for != wanted or not fresh or not self.answers(gate[0]):
+                opened.__exit__(None, None, None)
+                kept = None
+        if not kept:
+            opened = gateway(context, port, owner)
+            gate = opened.__enter__()
+        keep = False
+        try:
+            yield gate
+            keep = gate not in self.doubtful
+        finally:
+            self.doubtful.discard(gate)
+            with self.lock:
+                keep = keep and not self.closed and self.kept is None
+                if keep:
+                    timer = threading.Timer(self.IDLE, self.expire, [gate])
+                    timer.daemon = True
+                    timer.start()
+                    self.kept = wanted, opened, gate, time.time(), timer
+            if not keep:
+                opened.__exit__(None, None, None)
+
+    def expire(self, gate=None):
+        """Close the kept gateway, or only this one if a gate is given."""
+        with self.lock:
+            if not self.kept or gate not in (None, self.kept[2]):
+                return
+            (_, opened, _, _, timer), self.kept = self.kept, None
+        timer.cancel()
+        opened.__exit__(None, None, None)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        with self.lock:
+            self.closed = True
+        self.expire()
 
 
 @contextlib.contextmanager
@@ -285,7 +361,7 @@ def stop_if_quitting(owner):
         sys.exit()
 
 
-def telemetry(owner, context, port, exports, found, wired=None):
+def telemetry(owner, context, port, exports, found, wired=None, gateways=None):
     """Prioritize healthy exporters, keyed by context, exporter UID and port.
 
     wired names the node exporters to ask for port states, as (LINKS, host).
@@ -294,7 +370,8 @@ def telemetry(owner, context, port, exports, found, wired=None):
     targets = {**exports, **wired}
     try:
         ports = {port, *(target[2] for target in wired.values())}
-        with gateway(context, port if len(ports) == 1 else ports, owner) as gate:
+        opener = gateways or gateway
+        with opener(context, port if len(ports) == 1 else ports, owner) as gate:
             # Silent node exporters say nothing about DCGM exporters, and the other way round.
             stalled, unwired = [], []
             keys = {
@@ -328,6 +405,8 @@ def telemetry(owner, context, port, exports, found, wired=None):
                 scrape.parallel({n: keys[n] for n in exports}, found, answer, budget, quitting)
             if side:
                 side.join()
+            if gateways and (stalled or unwired or not any(found[n][0] for n in targets)):
+                gateways.distrust(gate)
     except OSError as exc:
         print(f"No telemetry from any exporter: {exc}", file=sys.stderr)
         found.update(
@@ -607,11 +686,20 @@ def collect(options):
 
         for _, host in wired:
             rows[host]["links"] = ports(host)
+        if getattr(options, "infiniband", False):
+            where = getattr(options, "node_exporter_namespace", None)
+            where = f"in namespace {where}" if where else "here"
+            unread = links.field(([], f"No running node exporter pod was found {where}."))
+            for host, row in rows.items():
+                if row["model"] != "CPU only":
+                    row.setdefault("links", unread)
 
         if exports or wired:
             args = (wired,) if wired else ()
+            kept = getattr(options, "gateways", None)
+            extra = {"gateways": kept} if kept else {}
             port = options.exporter_port
-            reads = pool.submit(telemetry, pool, context, port, exports, found, *args)
+            reads = pool.submit(telemetry, pool, context, port, exports, found, *args, **extra)
             updates = scrape.updates(reads, {**exports, **wired}, found)
         else:
             updates = [(None, ())]
@@ -628,6 +716,8 @@ def collect(options):
                     row["readAt"] = found.read_at[name]
                 if (LINKS, name) in wired:
                     row["links"] = ports(name)
+                elif "links" in rows[name]:
+                    row["links"] = rows[name]["links"]
                 rows[name] = row
             shown = rows.values()
             if wired and not partial:

@@ -290,10 +290,15 @@ class Collector(unittest.TestCase):
         self.assertEqual(opened, [{9400, 9100}])
 
     def test_off_unless_asked_and_only_in_a_trusted_namespace(self):
-        for changes in ({"infiniband": False}, {"node_exporter_namespace": "elsewhere"}):
-            readings, fetched, opened = self.collect(self.options(**changes))
-            self.assertFalse(any("links" in n for r in readings for n in r["nodes"]), changes)
-            self.assertEqual((len(fetched), opened), (3, [9400]))
+        readings, fetched, opened = self.collect(self.options(infiniband=False))
+        self.assertFalse(any("links" in n for r in readings for n in r["nodes"]))
+        self.assertEqual((len(fetched), opened), (3, [9400]))
+        readings, fetched, opened = self.collect(self.options(node_exporter_namespace="elsewhere"))
+        self.assertEqual((len(fetched), opened), (3, [9400]))
+        why = "No running node exporter pod was found in namespace elsewhere."
+        for reading in readings:  # Also after the DCGM exporters have answered
+            notes = {n["name"]: n.get("links", {}).get("note") for n in reading["nodes"]}
+            self.assertEqual(notes, {**dict.fromkeys("abc", why), "cpu": None})
         readings, fetched, _ = self.collect(self.options(node_exporter_namespace="monitoring"))
         self.assertEqual(len(fetched), 6)
 

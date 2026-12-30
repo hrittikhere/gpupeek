@@ -209,6 +209,8 @@ def run():
     if options.audit_log:
         options.audit_log = AuditFiles(options.audit_log)
     options.inventory = Inventory(options) if options.watch else None
+    direct = options.demo or options.endpoints
+    options.gateways = None if options.once or direct else cluster.Gateways()
     diagnostics = Diagnostics()
     if options.demo:
         demo.seed_diagnostics(diagnostics)
@@ -262,7 +264,8 @@ def run():
         parser.error(f"Cannot bind {options.listen}:{options.port}. Try another --port.")
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"GPUpeek at {url}   Press Ctrl-C to stop.", flush=True)
-    with server, options.inventory or contextlib.nullcontext():
+    unused = contextlib.nullcontext()
+    with server, options.inventory or unused, options.gateways or unused:
         if options.history:
             server.start_sampler()
         if not options.no_browser:

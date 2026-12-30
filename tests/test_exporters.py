@@ -285,8 +285,42 @@ class Gateway(unittest.TestCase):
         ):
             self.assertIsNone(re.search(options["--accept-paths"], path), path)
         # Elsewhere than in a trusted namespace, a node exporter is not asked and gets no port.
-        self.assertNotIn("links", self.read("fine", **{**wired, "node_exporter_namespace": "x"}))
+        row = self.read("fine", **{**wired, "node_exporter_namespace": "x"})
+        self.assertEqual(row["links"]["ports"], [])
         self.assertNotIn("9100", self.starts()[-1]["--accept-paths"])
+
+    def test_a_dashboard_keeps_its_proxy_between_refreshes(self):
+        def devices(behaviour="fine"):
+            options.context = behaviour
+            *_, reading = cluster.collect(options)
+            return len(reading["nodes"][0]["devices"])
+
+        with cluster.Gateways() as gateways:
+            options = SimpleNamespace(
+                context="fine",
+                audit_log=None,
+                no_metrics=False,
+                exporter_namespace=None,
+                exporter_port=PORT,
+                tolerate=[],
+                user_keys=[],
+                gateways=gateways,
+            )
+            self.assertEqual([devices(), devices(), len(self.starts())], [2, 2, 1])
+            with patch.object(cluster, "fetch", return_value=(401, "Unauthorized")):
+                self.assertEqual(devices(), 0)  # An expired login needs a new proxy.
+            self.assert_nothing_left()
+            self.assertEqual([devices(), len(self.starts())], [2, 2])
+            with patch.object(gateways, "answers", return_value=False):  # It has ended.
+                self.assertEqual([devices(), len(self.starts())], [2, 3])
+            with patch.object(gateways, "IDLE", 0):  # The computer was asleep.
+                self.assertEqual([devices(), len(self.starts())], [2, 4])
+            self.assert_nothing_left()  # The timer has closed that one.
+            self.assertEqual([devices(), len(self.starts())], [2, 5])
+            self.assertEqual([devices("old"), devices("old")], [2, 2])  # Another context
+        self.assert_nothing_left()
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(-1, os.WNOHANG)
 
     def test_no_proxy_without_an_exporter(self):
         self.assertEqual(self.collect("fine", no_metrics=True), 0)

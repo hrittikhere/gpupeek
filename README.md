@@ -229,7 +229,7 @@ On Windows use `.venv\Scripts\Activate.ps1` in PowerShell. Each command below al
 | Count nodes with a custom taint as available | `gpupeek --tolerate dedicated=ml` |
 | Collect one JSON reading for a script | `gpupeek --once` |
 | Collect history in the background and keep seven days | `gpupeek --history usage.sqlite --retention-days 7` |
-| Reuse Kubernetes inventory between refreshes | `gpupeek --watch` |
+| Reuse Kubernetes inventory between refreshes, for large or distant clusters | `gpupeek --watch` |
 | Check InfiniBand and RoCE ports on GPU nodes | `gpupeek --infiniband --node-exporter-namespace monitoring` |
 | Read an exporter without Kubernetes | `gpupeek --endpoint compute-1=http://127.0.0.1:9400/metrics` |
 | Start without opening a browser | `gpupeek --no-browser` |
@@ -248,7 +248,7 @@ With `--infiniband`, GPUpeek reads the InfiniBand collector of [node exporter](h
 - **Comparison.** Each node is compared with the other nodes that have the same GPU model and reported ports in the same reading. At least two others are needed. GPUpeek names a port that is missing or not active when the same device and port number is up on at least two of the others and on two thirds of them. It names a port that is up at a lower rate than the rate that two thirds of those share. Device names such as `mlx5_0` must mean the same adapter on each node for this to hold.
 - **Timing.** Ports appear as each node exporter answers. Nodes are compared once all have answered or run out of time, and the page keeps the last comparison while a refresh is under way. Port reads use at most 8 requests at a time, apart from the 32 for DCGM reads.
 
-Expand a node for the reason when its ports are missing. A node exporter with the collector turned off says so. One that expects its own login, for example behind kube-rbac-proxy, cannot be read this way and shows the HTTP status. A port in state 2 (initializing) with a physical link is usually waiting for a subnet manager.
+Expand a node for the reason when its ports are missing. A GPU node without a node exporter says so. A node exporter with the collector turned off says so. One that expects its own login, for example behind kube-rbac-proxy, cannot be read this way and shows the HTTP status. A port in state 2 (initializing) with a physical link is usually waiting for a subnet manager.
 
 **What the check cannot show.** GPUpeek sends no traffic and runs nothing on a node. A port that is up says nothing about the far end. The check cannot establish that two nodes reach each other, that they share a partition, or that a workload uses RDMA and not TCP. `--infiniband` works with `--watch` and `--history`, and not with `--endpoint` or `--no-metrics`.
 
@@ -287,7 +287,7 @@ kubectl create rolebinding gpupeek-telemetry -n gpu-operator --role=gpupeek-tele
 
 GPUpeek discovers running pods by names, container names or app labels containing `dcgm-exporter`. It reads `/metrics` from one exporter per node on port 9400 by default. If other people can create pods in the cluster, set `--exporter-namespace` to the namespace you trust. The dashboard makes no cluster changes and never executes commands in pods.
 
-Anyone who can create a pod can give it an exporter's name, so GPUpeek does not trust exporter replies. `kubectl get --raw` would follow a redirect from such a pod and send your token to its target. GPUpeek instead reads exporters through a `kubectl proxy` that runs only during a refresh and accepts only exporter metrics paths. It listens on a Unix socket that only your user can open. On Windows it is a loopback port that answers only under a random path, which other local users cannot guess. GPUpeek never follows a redirect and shows no telemetry for that node. The numbers are still whatever a pod reports, so `--exporter-namespace` remains the way to say which exporters you trust.
+Anyone who can create a pod can give it an exporter's name, so GPUpeek does not trust exporter replies. `kubectl get --raw` would follow a redirect from such a pod and send your token to its target. GPUpeek instead reads exporters through a `kubectl proxy` that accepts only exporter metrics paths. A dashboard keeps it running between refreshes, because a new connection to a distant cluster starts slowly. It ends with GPUpeek, or after five and a half minutes without a refresh. With `--once` it runs for that one reading. It listens on a Unix socket that only your user can open. On Windows it is a loopback port that answers only under a random path, which other local users cannot guess. GPUpeek never follows a redirect and shows no telemetry for that node. The numbers are still whatever a pod reports, so `--exporter-namespace` remains the way to say which exporters you trust.
 
 ## Run in a container
 
