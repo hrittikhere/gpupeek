@@ -224,8 +224,8 @@ class Gateway(unittest.TestCase):
                 time.sleep(0.1)
         self.fail(f"kubectl proxy is still running, or left {folders}")
 
-    def collect(self, behaviour, **changes):
-        """Return the number of devices with telemetry."""
+    def read(self, behaviour, **changes):
+        """Return the row of the only node."""
         options = {
             "context": behaviour,
             "audit_log": None,
@@ -242,7 +242,11 @@ class Gateway(unittest.TestCase):
         self.assert_nothing_left()
         with self.assertRaises(ChildProcessError):  # No process was left without a wait
             os.waitpid(-1, os.WNOHANG)
-        return len(row["devices"])
+        return row
+
+    def collect(self, behaviour, **changes):
+        """Return the number of devices with telemetry."""
+        return len(self.read(behaviour, **changes)["devices"])
 
     def test_one_proxy_with_strict_rules(self):
         self.assertEqual(self.collect("fine"), 2)
@@ -262,6 +266,27 @@ class Gateway(unittest.TestCase):
         for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
             self.assertRegex(method, options["--reject-methods"])
         self.assertNotRegex("GET", options["--reject-methods"])
+
+    def test_node_exporters_share_the_proxy_and_its_rules(self):
+        wired = {"infiniband": True, "node_exporter_namespace": None, "node_exporter_port": 9100}
+        row = self.read("fine", **wired)
+        self.assertEqual(len(row["devices"]), 2)
+        self.assertEqual([p["up"] for p in row["links"]["ports"]], [True])
+        (options,) = self.starts()
+        accepted = PATH.replace("ml/pods/dcgm-exporter-a", "monitoring/pods/node-exporter-a")
+        for path in (PATH, accepted.replace(str(PORT), "9100")):
+            self.assertRegex(path, options["--accept-paths"])
+        for path in (
+            PATH.replace(str(PORT), "22"),
+            PATH.replace(str(PORT), "19100"),
+            PATH.replace(str(PORT), "9100/x"),
+            PATH + "?collect%5B%5D=infiniband",  # kubectl leaves the query out of this check
+            "/api/v1/secrets",
+        ):
+            self.assertIsNone(re.search(options["--accept-paths"], path), path)
+        # Elsewhere than in a trusted namespace, a node exporter is not asked and gets no port.
+        self.assertNotIn("links", self.read("fine", **{**wired, "node_exporter_namespace": "x"}))
+        self.assertNotIn("9100", self.starts()[-1]["--accept-paths"])
 
     def test_no_proxy_without_an_exporter(self):
         self.assertEqual(self.collect("fine", no_metrics=True), 0)

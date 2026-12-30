@@ -24,6 +24,16 @@ EXPORTER = {
     "spec": {"nodeName": "worker", "containers": []},
     "status": {"phase": "Running"},
 }
+NODE_EXPORTER = {
+    "metadata": {"namespace": "monitoring", "name": "node-exporter-a"},
+    "spec": {"nodeName": "worker", "containers": []},
+    "status": {"phase": "Running"},
+}
+DCGM = b'DCGM_FI_DEV_GPU_UTIL{gpu="0"} 5\nDCGM_FI_DEV_GPU_UTIL{gpu="1"} 5\n'
+PORTS = (
+    b'node_infiniband_state_id{device="mlx5_0",port="1"} 4\n'
+    b'node_infiniband_physical_state_id{device="mlx5_0",port="1"} 5\n'
+)
 _, _, behaviour, *args = sys.argv
 given = dict(arg.split("=", 1) for arg in args if "=" in arg)
 
@@ -38,18 +48,19 @@ class Proxy(BaseHTTPRequestHandler):
         if behaviour == "hang":
             hang()
         _, key, path = self.path.partition(given["--api-prefix"])
+        path = path.partition("?")[0]  # As kubectl does. test_kubectl.py checks the real one.
         allowed = key and re.search(given["--accept-paths"], path) and self.headers["Host"] == ""
         self.send_response(200 if allowed and os.environ["KUBERC"] == "off" else 403)
         self.end_headers()
-        self.wfile.write(b'DCGM_FI_DEV_GPU_UTIL{gpu="0"} 5\nDCGM_FI_DEV_GPU_UTIL{gpu="1"} 5\n')
+        self.wfile.write(PORTS if "node-exporter" in path else DCGM)
 
     def log_message(self, *args):
         pass
 
 
 if "proxy" not in args:
-    lists = {"/api/v1/nodes": NODE, "/api/v1/pods": EXPORTER}
-    print(json.dumps({"items": [lists[args[-1].partition("?")[0]]]}))
+    lists = {"/api/v1/nodes": [NODE], "/api/v1/pods": [EXPORTER, NODE_EXPORTER]}
+    print(json.dumps({"items": lists[args[-1].partition("?")[0]]}))
     sys.exit()
 
 signal.alarm(120)  # A failing test must not leave this process behind
