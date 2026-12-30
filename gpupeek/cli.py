@@ -10,7 +10,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import cluster, demo, endpoints, history
+from . import cluster, demo, endpoints, history, links
 from .diagnostics import Diagnostics
 from .identity import DEFAULT_KEYS, AuditFiles
 from .server import create_server
@@ -102,6 +102,20 @@ def run():
         "--exporter-port", type=port_number, default=None, help="Exporter HTTP port (default: 9400)"
     )
     parser.add_argument(
+        "--infiniband",
+        action="store_true",
+        help="Check InfiniBand and RoCE port state on GPU nodes through their node exporters",
+    )
+    parser.add_argument(
+        "--node-exporter-namespace", help="Restrict node exporter discovery to this namespace"
+    )
+    parser.add_argument(
+        "--node-exporter-port",
+        type=port_number,
+        default=None,
+        help=f"Node exporter HTTP port (default: {links.PORT})",
+    )
+    parser.add_argument(
         "--tolerate",
         action="append",
         default=[],
@@ -138,9 +152,16 @@ def run():
         parser.error("--retention-days needs --history and a positive number of days.")
     if options.watch and (options.demo or options.endpoints or options.report or options.once):
         parser.error("--watch is for a running Kubernetes dashboard.")
+    if (options.node_exporter_namespace or options.node_exporter_port) and not options.infiniband:
+        parser.error("--node-exporter-namespace and --node-exporter-port need --infiniband.")
+    if options.infiniband and (options.no_metrics or options.report):
+        parser.error(
+            "--infiniband reads exporters in a cluster. Leave out --no-metrics and --report."
+        )
     if options.endpoints:
         if (
             options.no_metrics
+            or options.infiniband
             or options.exporter_port
             or options.audit_log
             or options.user_keys
@@ -148,13 +169,15 @@ def run():
             or options.exporter_namespace
         ):
             parser.error(
-                "--endpoint cannot use Kubernetes discovery, scheduling, identity or --no-metrics options."
+                "--endpoint cannot use Kubernetes discovery, scheduling, identity, --infiniband or "
+                "--no-metrics options."
             )
         try:
             options.context = endpoints.validate(options.endpoints)
         except ValueError as exc:
             parser.error(str(exc))
     options.exporter_port = options.exporter_port or 9400
+    options.node_exporter_port = options.node_exporter_port or links.PORT
     if options.report:
         try:
             print(json.dumps(history.report(options.report), indent=2))
@@ -192,7 +215,8 @@ def run():
 
     def readings():
         """Yield readings that get more complete. Only the last one is worth keeping."""
-        for reading in [demo.example()] if options.demo else cluster.collect(options):
+        examples = [demo.example(options.infiniband)] if options.demo else None
+        for reading in examples or cluster.collect(options):
             reading["historyEnabled"] = bool(options.history or options.demo)
             if options.history and not reading.get("partial"):
                 try:

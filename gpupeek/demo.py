@@ -3,13 +3,37 @@
 import datetime as dt
 import math
 
+from . import links
 from .cluster import GPU, inventory
 from .identity import DEFAULT_KEYS
 
 CLUSTER = "Demo · research-lab"
 
 
-def example():
+def ports(idx):
+    """Four fictional adapters. worker-04 has lost a link, and worker-06 has a slow one."""
+    lost, slow = (4, 2), (6, 0)
+    return [
+        dict(
+            device=f"mlx5_{i}",
+            port=1,
+            state=1 if (idx, i) == lost else links.ACTIVE,
+            physical=2 if (idx, i) == lost else links.LINK_UP,
+            # A port without a link reports the lowest rate there is.
+            rate=round({lost: 2.5, slow: 100}.get((idx, i), 400) * 1e9 / 8),
+            downed=3 if (idx, i) == lost else 0,
+            recoveries=0,
+            symbolErrors=41 if (idx, i) == slow else 0,
+            receiveErrors=0,
+            adapter="MT4129",
+            firmware="28.43.2026",
+            up=(idx, i) != lost,
+        )
+        for i in range(4)
+    ]
+
+
+def example(wired=False):
     plan = [
         [],
         [],
@@ -91,6 +115,10 @@ def example():
                 )
             )
         nodes.append(inventory(node, jobs, devices))
+        if wired:
+            nodes[-1]["links"] = links.field((ports(idx), ""))
+    if wired:
+        nodes = links.compared(nodes)
     return dict(
         cluster=CLUSTER,
         identity={"audit": "Fictional audit events", "keys": list(DEFAULT_KEYS)},

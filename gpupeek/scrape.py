@@ -13,8 +13,9 @@ MAX_REPLY = 8 * 2**20
 HEADERS = {"Accept-Encoding": "gzip", "Accept": "text/plain; version=0.0.4"}
 PROGRESS = 0.15
 WORKERS = 32
+SIDE = 8  # Requests at a time for a second kind of exporter, which must not delay the first
 # Even a stuck DNS resolver on a direct endpoint cannot accumulate new threads each round.
-_POOL = cf.ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="gpupeek-dcgm")
+_POOL = cf.ThreadPoolExecutor(max_workers=WORKERS + SIDE, thread_name_prefix="gpupeek-dcgm")
 
 
 def text(reply, limit=MAX_REPLY):
@@ -90,7 +91,7 @@ class Results(dict):
         self.read_at = {}
 
 
-def parallel(keys, found, fetch, budget, check=None):
+def parallel(keys, found, fetch, budget, check=None, workers=WORKERS):
     """Collect into found until a single round deadline, regardless of the exporter count."""
     deadline = time.monotonic() + budget
     prior = getattr(found, "prior", {})
@@ -108,7 +109,7 @@ def parallel(keys, found, fetch, budget, check=None):
         )
     )
     # Spread the first wave across the list. Adjacent hosts often fail together.
-    waves = max(1, math.ceil(len(new) / WORKERS))
+    waves = max(1, math.ceil(len(new) / workers))
     normal = deque(healthy)
     for offset in range(waves):
         normal.extend(new[offset::waves])
@@ -128,9 +129,9 @@ def parallel(keys, found, fetch, budget, check=None):
         while normal or retries or active:
             if time.monotonic() >= deadline:
                 break
-            while len(active) < WORKERS and (normal or retries):
+            while len(active) < workers and (normal or retries):
                 # Reserve a few slots for recovery probes while healthy work remains.
-                probe = bool(retries and (not normal or probing < WORKERS // 8))
+                probe = bool(retries and (not normal or probing < max(1, workers // 8)))
                 name = (retries if probe else normal).popleft()
                 probing += probe
                 hint = health[name]
