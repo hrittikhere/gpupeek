@@ -45,6 +45,8 @@ class Local(unittest.TestCase):
         get = self.serve(lambda: [demo.example()])
         for path in ("/", "/app.js", "/style.css", "/history.js", "/history.css"):
             self.assertEqual(get(path)[0], 200)
+        self.assertIn(b'href="/favicon.svg"', get("/")[1])
+        self.assertIn(b"<svg", get("/favicon.svg")[1])
         for host, code in (
             ("external.example", 403),
             ("localhost.external.example:8794", 403),

@@ -2,6 +2,8 @@ import argparse
 import contextlib
 import json
 import os
+import secrets
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -39,16 +41,38 @@ def log_in(context, timeout):
         cluster.read(context, "/api/v1/nodes?limit=1", timeout=timeout)
 
 
-def chart_data(path, context, minutes, now, dcgm_only=False):
+def chart_data(path, context, minutes, now, dcgm_only=False, readonly=False):
     columns = history.DCGM_KEYS if dcgm_only else history.CHART_KEYS
     if path:
-        rows = history.chart_rows(path, context, minutes, now, columns=columns)
+        rows = history.chart_rows(
+            path, context, minutes, now, columns=columns, readonly=readonly
+        )
     elif context == demo.CLUSTER:
         series = history.summarize(demo.timeline(minutes, now), minutes, now)["series"]
         rows = [tuple(row[k] for k in columns) for row in series]
     else:
         return {"enabled": False}
     return dict(columns=columns, rows=rows, enabled=True, simulated=not path, now=now)
+
+
+def day(ts):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+
+
+def choose_saved(path, wanted):
+    """Pick a context from a history file, the most recent one unless the user names another."""
+    saved = history.contexts(path)
+    if not saved:
+        raise ValueError("It has no readings.")
+    names = [row[0] for row in saved]
+    if wanted and wanted not in names:
+        raise ValueError(f"It has no context {wanted}. Saved contexts: {', '.join(names)}")
+    name, count, first, last = saved[names.index(wanted) if wanted else 0]
+    print(f"{name}: {count} readings, {day(first)} to {day(last)}.", file=sys.stderr)
+    others = [n for n in names if n != name]
+    if others and not wanted:
+        print(f"Use --context for another one: {', '.join(others)}", file=sys.stderr)
+    return name
 
 
 def run():
@@ -70,8 +94,15 @@ def run():
         help="Watch nodes and pods between refreshes, falling back to lists",
     )
     source.add_argument("--demo", action="store_true", help="Use fictional data without kubectl")
+    parser.add_argument(
+        "--context",
+        help="Kubernetes context (default: current context at startup), or a saved one for --open",
+    )
     source.add_argument(
-        "--context", help="Kubernetes context (default: current context at startup)"
+        "--open",
+        type=Path,
+        metavar="DB",
+        help="Browse saved readings from SQLite without a cluster. Never changes the file",
     )
     source.add_argument(
         "--report",
@@ -86,10 +117,16 @@ def run():
         "--listen",
         default="127.0.0.1",
         metavar="IPV4",
-        help="Address to listen on (default: 127.0.0.1). Meant for containers: there is no login",
+        help="Address to listen on (default: 127.0.0.1). Meant for containers: "
+        "there is no login without --private",
     )
     parser.add_argument(
         "--no-browser", action="store_true", help="Print the URL without opening a browser"
+    )
+    parser.add_argument(
+        "--private",
+        action="store_true",
+        help="Require a new key for each run, for computers that you share with other users",
     )
     parser.add_argument("--once", action="store_true", help="Print one JSON snapshot and exit")
     parser.add_argument(
@@ -136,6 +173,21 @@ def run():
     options = parser.parse_args()
     if options.retention_days is not None and (not options.history or options.retention_days < 1):
         parser.error("--retention-days needs --history and a positive number of days.")
+    if options.context and (options.demo or options.endpoints or options.report):
+        parser.error("--context works with a cluster or --open only.")
+    if options.private and (options.report or options.once):
+        parser.error("--private is for a running dashboard.")
+    if options.open and (
+        options.history
+        or options.watch
+        or options.no_metrics
+        or options.exporter_port
+        or options.exporter_namespace
+        or options.audit_log
+        or options.user_keys
+        or options.tolerate
+    ):
+        parser.error("--open only reads a file. It cannot use collection or --history options.")
     if options.watch and (options.demo or options.endpoints or options.report or options.once):
         parser.error("--watch is for a running Kubernetes dashboard.")
     if options.endpoints:
@@ -161,6 +213,11 @@ def run():
         except (OSError, ValueError, sqlite3.Error) as exc:
             parser.error(f"Cannot read the history. {exc}")
         return
+    if options.open:
+        try:
+            options.context = choose_saved(options.open, options.context)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            parser.error(f"Cannot open {options.open}. {exc}")
     for path in options.audit_log or ():
         if not os.path.isfile(path):
             print(
@@ -169,8 +226,16 @@ def run():
             )
     if options.history and not os.path.isdir(options.history.parent):
         parser.error(f"There is no folder {options.history.parent} for the history.")
+    saved = options.open or options.history
+    if saved and history.exposed(saved):
+        # The user may share it on purpose, so do not change it for them.
+        print(
+            f"Other accounts have access to {saved}. "
+            f"To keep it private, run: chmod 600 {shlex.quote(str(saved))}",
+            file=sys.stderr,
+        )
     options.user_keys = options.user_keys or DEFAULT_KEYS
-    if not options.demo and not options.endpoints:
+    if not (options.demo or options.endpoints or options.open):
         try:
             if not options.context:
                 options.context = cluster.kubectl("config", "current-context").strip()
@@ -186,7 +251,7 @@ def run():
     if options.audit_log:
         options.audit_log = AuditFiles(options.audit_log)
     options.inventory = Inventory(options) if options.watch else None
-    direct = options.demo or options.endpoints
+    direct = options.demo or options.endpoints or options.open
     options.gateways = None if options.once or direct else cluster.Gateways()
     diagnostics = Diagnostics()
     if options.demo:
@@ -194,6 +259,12 @@ def run():
 
     def readings():
         """Yield readings that get more complete. Only the last one is worth keeping."""
+        if options.open:
+            reading = history.latest(options.open, options.context)
+            reading.update(recorded=True, historyEnabled=True)
+            diagnostics.observe(reading)
+            yield reading
+            return
         for reading in [demo.example()] if options.demo else cluster.collect(options):
             reading["historyEnabled"] = bool(options.history or options.demo)
             if options.history and not reading.get("partial"):
@@ -211,14 +282,19 @@ def run():
             for reading in readings():
                 pass
             print(json.dumps(reading, allow_nan=False))
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            sys.exit(f"GPUpeek cannot read this cluster. {cluster.reason(exc)}")
+        except (OSError, subprocess.SubprocessError, ValueError, sqlite3.Error) as exc:
+            what = options.open or "this cluster"
+            sys.exit(f"GPUpeek cannot read {what}. {cluster.reason(exc)}")
         if reading.get("unsaved"):
             sys.exit(1)
         return
 
     def timeline(minutes):
         now = int(time.time())
+        if options.open:
+            now = history.window_end(options.open, options.context, now)
+            result = history.dashboard(options.open, options.context, minutes, now, readonly=True)
+            return dict(result, enabled=True, recorded=True, simulated=False, now=now)
         if options.history:
             context = demo.CLUSTER if options.demo else options.context
             result = history.dashboard(options.history, context, minutes, now)
@@ -229,22 +305,34 @@ def run():
         return dict(result, enabled=True, simulated=options.demo and not options.history, now=now)
 
     def charts(minutes, dcgm_only):
+        if options.open:
+            now = history.window_end(options.open, options.context, int(time.time()))
+            args = options.open, options.context, minutes, now, dcgm_only
+            return dict(chart_data(*args, readonly=True), recorded=True)
         if not (options.demo or options.history):
             return {"enabled": False}
         context = demo.CLUSTER if options.demo else options.context
         return chart_data(options.history, context, minutes, int(time.time()), dcgm_only)
 
+    key = secrets.token_urlsafe(32) if options.private else None
     try:
-        server = create_server(options.port, readings, timeline, charts, options.listen)
+        server = create_server(
+            options.port, readings, timeline, charts, key, listen=options.listen
+        )
     except OSError:
         parser.error(f"Cannot bind {options.listen}:{options.port}. Try another --port.")
     url = f"http://127.0.0.1:{server.server_port}/"
+    if key:
+        url += "#key=" + key  # Browsers keep a fragment to themselves.
     print(f"GPUpeek at {url}   Press Ctrl-C to stop.", flush=True)
     unused = contextlib.nullcontext()
     with server, options.inventory or unused, options.gateways or unused:
         if options.history:
             server.start_sampler()
-        if not options.no_browser:
+        if key:
+            # Other users can see the arguments of a browser command, and so the key.
+            print("Open this address yourself. The key in it gives access to the data.", flush=True)
+        elif not options.no_browser:
             # A text browser keeps this call waiting, and needs the server meanwhile.
             threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
         try:

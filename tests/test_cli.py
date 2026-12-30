@@ -114,8 +114,8 @@ class CommandLine(unittest.TestCase):
         for args, address in (((), "127.0.0.1"), (("--listen", "0.0.0.0"), "0.0.0.0")):
             servers, create = [], cli.create_server
 
-            def bind_only(*args):
-                servers.append(create(*args))
+            def bind_only(*args, **options):
+                servers.append(create(*args, **options))
                 raise OSError  # The address is known. Nothing has to be served.
 
             with patch.object(cli, "create_server", side_effect=bind_only):
@@ -153,8 +153,8 @@ class CommandLine(unittest.TestCase):
 
         servers, create = [], cli.create_server
 
-        def keep(*args):
-            servers.append(create(*args))
+        def keep(*args, **options):
+            servers.append(create(*args, **options))
             return servers[0]
 
         with (

@@ -29,6 +29,19 @@ const esc = (s) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+// With --private the key arrives in the fragment, which never leaves the browser. Session storage
+// is separate for each port. A cookie would also go to other servers on this computer.
+function takeKey() {
+  const key = /^#key=([\w-]+)$/.exec(globalThis.location?.hash)?.[1];
+  if (!key) return false;
+  sessionStorage.setItem("gpupeek-key", key);
+  window.history.replaceState(null, "", "/");
+  return true;
+}
+function withKey(headers = {}) {
+  const key = globalThis.sessionStorage?.getItem("gpupeek-key");
+  return key ? { ...headers, "X-GPUpeek-Key": key } : headers;
+}
 const pageSize = 50;
 const pages = new Map();
 function pageRows(id, rows, repaint, focus = -1) {
@@ -80,6 +93,7 @@ let data = null,
   started = 0,
   pending = false,
   error = false,
+  locked = false,
   received = 0,
   complete = null,
   settled = new Set(),
@@ -167,7 +181,9 @@ const names = {
 function status() {
   if (!data) {
     $("sync").textContent = error ? "Unavailable" : "Connecting…";
-    $("loading").textContent = error
+    $("loading").textContent = locked
+      ? "This dashboard is private. Open the full address that GPUpeek printed in its terminal."
+      : error
       ? "GPUpeek could not read the inventory. Check the terminal, then select Refresh to try again."
       : "Reading GPU inventory…";
     return;
@@ -196,9 +212,17 @@ function status() {
   );
   const alerts = [],
     notes = [];
-  if (error)
+  if (locked)
+    alerts.push(
+      "GPUpeek restarted with a new key. Open the full address that it printed in its terminal.",
+    );
+  else if (error)
     alerts.push(
       "Refresh failed. Showing the last data that GPUpeek could read. The terminal GPUpeek runs in shows why.",
+    );
+  else if (data.recorded)
+    notes.push(
+      "Showing the last saved reading from a history file. No cluster is connected.",
     );
   else if (stale)
     alerts.push(
@@ -265,7 +289,7 @@ function status() {
   const unclear = gpuNodes().filter(
     (n) => !verified(n) && (!n.pending || n.telemetry) && !settled.has(n.name),
   );
-  if (unclear.length)
+  if (unclear.length && !(data.recorded && stale))
     notes.push(
       "Some device IDs could not be verified against NVIDIA DCGM. Free counts use Kubernetes requests. Expand " +
         list(unclear) +
@@ -284,7 +308,7 @@ function configureView() {
   const cluster = direct ? "Direct DCGM" : data.cluster;
   update("cluster", icon("cluster", 16) + "<span>" + esc(cluster) + "</span>");
   $("cluster").title = cluster;
-  document.title = cluster + " · GPUpeek";
+  document.title = "GPUpeek · " + cluster;
   $("pageTitle").textContent = direct ? "GPU activity" : "GPU availability";
   $("finder").hidden = $("workloads").hidden = $("copies").hidden = direct;
   $("statusLabel").textContent = direct ? "Exporter" : "Status";
@@ -423,6 +447,8 @@ function renderCapacity() {
     "/" +
     whole.length +
     " GPU nodes";
+  // An old recording cannot say where a job fits now.
+  $("finder").hidden = !!data.recorded && renderedStale;
   drawFinder();
 }
 let listedModels;
@@ -991,7 +1017,12 @@ function schedule() {
   if (secs && !document.hidden)
     timer = setTimeout(
       refresh,
-      Math.max(10000, (error ? started : received) + secs * 1000 - Date.now()),
+      Math.max(
+        10000,
+        (error || data?.recorded ? started : received) +
+          secs * 1000 -
+          Date.now(),
+      ),
     );
 }
 // Wait for sustained activity so a recently released GPU does not cause a warning.
@@ -1126,10 +1157,11 @@ async function refresh(byUser) {
           : $("interval").value || "60";
       else if (revision) headers["X-GPUpeek-Revision"] = revision;
       const res = await fetch("/status?seen=" + seen, {
-        headers,
+        headers: withKey(headers),
         cache: "no-store",
         signal: AbortSignal.timeout(180000),
       });
+      locked = res.status === 401;
       if (!res.ok) throw Error();
       const next = await res.json();
       if (!Array.isArray(next.nodes)) throw Error();
@@ -1233,4 +1265,7 @@ document.addEventListener("visibilitychange", () => {
     refresh();
   else if (!pending) schedule();
 });
+takeKey();
+// A new address differs only in its fragment, so the browser does not load the page again.
+globalThis.addEventListener?.("hashchange", () => takeKey() && refresh());
 refresh();

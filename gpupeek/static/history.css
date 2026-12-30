@@ -105,6 +105,16 @@
   accent-color: #233f53;
   height: 6px;
 }
+#history .csv {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.historyHeading .csv {
+  margin-left: auto;
+}
+.historyHeading .pager:not([hidden]) + .csv {
+  margin-left: 0;
+}
 .historyHeading {
   display: flex;
   justify-content: space-between;

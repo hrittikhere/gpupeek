@@ -26,6 +26,16 @@ Without Python, run the same demo from the [container image](#run-in-a-container
 docker run --rm -p 127.0.0.1:8794:8794 ghcr.io/hrittikhere/gpupeek --demo
 ```
 
+### Enable usage history
+
+The demo already includes a fictional timeline. Expand **Usage history** below the summary cards to see it. On a real cluster, history is **off by default**. Add `--history` with a file name to turn it on:
+
+```sh
+python3 -m gpupeek --history usage.sqlite
+```
+
+GPUpeek creates the file and saves a reading about every minute while it runs. Charts start with the first reading and fill in over time. Add `--retention-days 7` to keep only the last week. To browse the file later without a cluster, run `python3 -m gpupeek --open usage.sqlite`. See [local history](#record-usage-locally) for details.
+
 ## Features
 
 All screenshots use fictional data. The Kubernetes views come from `--demo`. The direct view uses [local example exporters](benchmarks/exporter.py).
@@ -225,6 +235,8 @@ On Windows use `.venv\Scripts\Activate.ps1` in PowerShell. Each command below al
 | Collect history in the background and keep seven days | `gpupeek --history usage.sqlite --retention-days 7` |
 | Reuse Kubernetes inventory between refreshes, for large or distant clusters | `gpupeek --watch` |
 | Read an exporter without Kubernetes | `gpupeek --endpoint compute-1=http://127.0.0.1:9400/metrics` |
+| Browse saved readings without a cluster | `gpupeek --open usage.sqlite` |
+| Protect the dashboard on a shared computer | `gpupeek --private` |
 | Start without opening a browser | `gpupeek --no-browser` |
 
 ### Optional inventory watches
@@ -272,7 +284,7 @@ Anyone who can create a pod can give it an exporter's name, so GPUpeek does not 
 
 The image `ghcr.io/hrittikhere/gpupeek` contains GPUpeek and `kubectl` for `linux/amd64` and `linux/arm64`. Options after the image name are the same as for `gpupeek`. Open [127.0.0.1:8794](http://127.0.0.1:8794/) once it is running.
 
-**Keep `127.0.0.1:` in `-p`.** The dashboard has no login, and `-p 8794:8794` would offer it to your network.
+**Keep `127.0.0.1:` in `-p`.** The dashboard has no login by default, and `-p 8794:8794` would offer it to your network.
 
 | Tag | Contents |
 | --- | --- |
@@ -433,6 +445,18 @@ python3 -m gpupeek --history usage.sqlite --retention-days 7
 
 The server samples about once per minute even with the browser closed. Browser refreshes share the same collector. GPUpeek cannot reconstruct readings from before recording started. Restart with the same database and context to resume the timeline. Stop the process to stop background collection. Keep the database private because it contains device and workload details.
 
+### Open and export saved readings
+
+Browse a history file later, or on another computer. This needs no `kubectl`, login or network access.
+
+```sh
+python3 -m gpupeek --open usage.sqlite
+```
+
+The dashboard shows the last saved reading with its original time, and the history windows end there. For an old reading the job finder is hidden and free nodes cannot be copied. If another GPUpeek is still recording to the file, the page follows it. `--open` uses a read-only connection, so it never changes, migrates or prunes the file. It picks the most recent context and lists any others. Choose one with `--context NAME`. Add `--once` to print the last reading as JSON.
+
+Under **Usage history**, select **CSV** next to the readings, GPU-hours or reservations to download every row in the selected window. Text that a spreadsheet would run as a formula gets a leading apostrophe.
+
 The report command reads the file locally and prints per-pod JSON across all saved contexts.
 
 ```sh
@@ -520,7 +544,11 @@ gpupeek --context research --once --history usage.sqlite > /dev/null
 
 ## Privacy and troubleshooting
 
-The web server listens on IPv4 loopback only, unless you change `--listen`. The [container image](#run-in-a-container) listens on all of its own addresses, so there `-p` decides who can connect. Anyone with access to that local port can read the dashboard. To open it from another machine, start GPUpeek with `--no-browser` and forward the port, for example with `ssh -L 8794:127.0.0.1:8794 server`. Treat cluster names, snapshots, audit files and history databases as private. Keep them out of source control. The screenshots in this README use only fictional workloads.
+The web server listens on IPv4 loopback only, unless you change `--listen`. The [container image](#run-in-a-container) listens on all of its own addresses, so there `-p` decides who can connect. By default, anyone with access to that local port can read the dashboard, including other users of the same computer. On a shared computer, add `--private`. GPUpeek then prints an address with a new random key for each run and answers data requests only with that key. Open the address yourself, because other users could see the arguments of a browser command. The page keeps the key for that tab only. Scripts send it in the `X-GPUpeek-Key` header. The key travels over unencrypted loopback HTTP and does not protect against an administrator of the computer.
+
+GPUpeek creates history files that only your account can open. It warns about an existing file that other accounts can access and prints the command to fix that. Files are not encrypted. Requests from other websites and from other ports on localhost are rejected.
+
+To open it from another machine, start GPUpeek with `--no-browser` and forward the port, for example with `ssh -L 8794:127.0.0.1:8794 server`. Treat cluster names, snapshots, audit files and history databases as private. Keep them out of source control. The screenshots in this README use only fictional workloads.
 
 If a refresh fails, the page marks its last reading as stale, and the terminal shows the message from `kubectl`. If only device metrics are missing, expand a node to see why. The Kubernetes exporter round has a shared deadline of 15 to 30 seconds after the proxy starts. Unready nodes get up to 3 seconds. Direct mode uses a 15-second round. Healthy exporters get priority, and a portion of the available requests is reserved for recovery checks. GPUpeek remembers when a Kubernetes exporter requires HTTPS and negotiates gzip with an 8 MiB limit on both wire and expanded replies. When `kubectl proxy` cannot start, GPUpeek prints the reason. If your `kubectl` has a temporary folder of its own, set `TMPDIR` to a folder that both can use.
 

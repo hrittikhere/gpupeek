@@ -1,6 +1,8 @@
 """A dashboard that is loopback-only by default, with an explicit asset allowlist."""
 
+import datetime as dt
 import gzip
+import hmac
 import json
 import os
 import re
@@ -23,6 +25,7 @@ PUBLIC = {
     "/diagnostics.css": ("diagnostics.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
 }
 ASSETS = Path(__file__).with_name("static")
 
@@ -33,6 +36,13 @@ def accepts_gzip(header):
         and ("=" not in item or float(item.split("=")[1]) > 0)
         for item in (s.strip().lower() for s in header.split(","))
     )
+
+
+def observed_at(reading, started):
+    """A saved reading is as old as its own timestamp, however recently it left the file."""
+    if not reading.get("recorded"):
+        return started
+    return min(started, dt.datetime.fromisoformat(reading["time"]).timestamp())
 
 
 class Frame:
@@ -85,7 +95,7 @@ class Cache:
         try:
             frame = None
             for reading in self.fetch():
-                frame = Frame(reading, self.started, frame)
+                frame = Frame(reading, observed_at(reading, self.started), frame)
                 if not frame.number:
                     frame.body()  # Prepare one complete response even when only sampling.
                 self.publish(frame=frame)
@@ -193,7 +203,10 @@ class ConcurrentReads:
                 del self.pending[key]
 
 
-def create_server(port, fetch, timeline=None, charts=None, listen="127.0.0.1"):
+def create_server(
+    port, fetch, timeline=None, charts=None, access_key=None, *, listen="127.0.0.1"
+):
+    """Serve the dashboard. With an access key, every request for data has to send it in a header."""
     cache = Cache(fetch)
     requests = ConcurrentReads()
 
@@ -213,7 +226,9 @@ def create_server(port, fetch, timeline=None, charts=None, listen="127.0.0.1"):
             if self.headers.get("Host", "").partition(":")[0] not in ("127.0.0.1", "localhost"):
                 self.send_error(403)
                 return
-            if self.headers.get("Sec-Fetch-Site") == "cross-site" and self.path != "/":
+            # Another port on localhost is "same-site", so that is not enough to trust a page.
+            site = self.headers.get("Sec-Fetch-Site", "none")
+            if site not in ("same-origin", "none") and self.path != "/":
                 self.send_error(403)
                 return
             extra = {}
@@ -222,6 +237,11 @@ def create_server(port, fetch, timeline=None, charts=None, listen="127.0.0.1"):
             if self.path in PUBLIC:
                 filename, mime = PUBLIC[self.path]
                 code, body = 200, (ASSETS / filename).read_bytes()
+            elif access_key and not hmac.compare_digest(
+                self.headers.get("X-GPUpeek-Key", "").encode(), access_key.encode()
+            ):
+                mime = "application/json"
+                code, body = 401, b'{"error":"Open the address that GPUpeek printed"}'
             elif window := re.fullmatch(
                 r"/(history|charts)\?minutes=(15|60|1440)(&metrics=dcgm)?", self.path
             ):
@@ -268,6 +288,7 @@ def create_server(port, fetch, timeline=None, charts=None, listen="127.0.0.1"):
             )
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             self.end_headers()
             try:
                 self.wfile.write(body)

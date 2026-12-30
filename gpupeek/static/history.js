@@ -186,6 +186,32 @@
       ]),
     );
   }
+  // Pod labels are not trusted. A spreadsheet would run a cell that starts like a formula.
+  function csv(columns, rows) {
+    const cell = (value) => {
+      let s = String(value ?? "");
+      if (typeof value === "string" && /^\s*[=+\-@]|^[\t\r]/.test(s)) s = "'" + s;
+      return /[",\r\n]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s;
+    };
+    return [columns, ...rows.map((row) => columns.map((key) => row[key]))]
+      .map((cells) => cells.map(cell).join(",") + "\r\n")
+      .join("");
+  }
+  function download(id, label, columns, rows, { now, simulated }) {
+    $(id).onclick = () => {
+      const stamp = new Date(now * 1000).toISOString().slice(0, 16);
+      const link = document.createElement("a");
+      const url = URL.createObjectURL(
+        new Blob([csv(columns, rows)], { type: "text/csv" }),
+      );
+      link.href = url;
+      link.download = `gpupeek-${simulated ? "demo-" : ""}${label}-${minutes}m-${stamp.replace(":", "")}Z.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+  }
+  const csvButton = (id, name) =>
+    `<button class="csv" id="${id}" aria-label="Download ${name} as CSV">CSV</button>`;
   const ranges = Object.values(windows).join(" · ");
   function close() {
     request++;
@@ -238,6 +264,7 @@
         {
           cache: "no-store",
           signal: active.signal,
+          headers: withKey(),
         },
       );
       if (!response.ok) throw Error();
@@ -247,7 +274,7 @@
         visible = false;
         return;
       }
-      const { users = [], idle = [], now, simulated } = result;
+      const { users = [], idle = [], now, simulated, recorded } = result;
       const series = direct
         ? result.rows.map((row) =>
             Object.fromEntries(result.columns.map((key, i) => [key, row[i]])),
@@ -257,6 +284,14 @@
       $("historyState").innerHTML =
         (simulated ? "Demo · " : "") +
         windows[minutes] +
+        (recorded
+          ? " to " +
+            new Date(now * 1000).toLocaleString([], {
+              dateStyle: "medium",
+              timeStyle: "short",
+              hour12: false,
+            })
+          : "") +
         " · " +
         (direct
           ? "DCGM"
@@ -265,7 +300,7 @@
             : "No confirmed idle pods");
       const readings = series.filter(isSample);
       const samples = readings.length;
-      const stale = samples && now - readings.at(-1).ts > 90;
+      const stale = samples && (recorded || now - readings.at(-1).ts > 90);
       const focus = document.activeElement;
       const selectedTime =
         focus?.id === "sampleIndex" ? focus.sampleTime : undefined;
@@ -277,19 +312,53 @@
       body.innerHTML = samples
         ? `
         <div id="trends" class="${direct ? "telemetry" : ""}"></div>
-        <div class="scrub"><label for="sampleIndex">Reading at <b id="sampleTime"></b></label><input id="sampleIndex" type="range" min="0" step="1"><span>${samples} ${samples === 1 ? "sample" : "samples"}</span></div>
+        <div class="scrub"><label for="sampleIndex">Reading at <b id="sampleTime"></b></label><input id="sampleIndex" type="range" min="0" step="1"><span>${samples} ${samples === 1 ? "sample" : "samples"}</span>${csvButton("readingsCsv", "readings")}</div>
         ${
           direct
             ? '<p class="historyNote">Each chart shows how many GPUs contributed to the reading. Gaps indicate missing data.</p>'
             : `
-        <div class="historyHeading"><h3>GPU-hours by submitter <small>Last ${windows[minutes]}</small></h3><nav id="hoursPager" class="pager" aria-label="GPU-hours by submitter" hidden></nav></div><div id="hours"></div>
-        <div class="historyHeading"><h3>${stale ? "Last recorded" : "Current"} reservations <small>${stale ? "No recent sample" : "Last 15 min"}</small></h3><nav id="reservationsPager" class="pager" aria-label="Reservations" hidden></nav></div><div id="reservations"></div>
+        <div class="historyHeading"><h3>GPU-hours by submitter <small>Last ${windows[minutes]}</small></h3><nav id="hoursPager" class="pager" aria-label="GPU-hours by submitter" hidden></nav>${csvButton("hoursCsv", "GPU-hours")}</div><div id="hours"></div>
+        <div class="historyHeading"><h3>${stale ? "Last recorded" : "Current"} reservations <small>${stale && !recorded ? "No recent sample" : "Last 15 min"}</small></h3><nav id="reservationsPager" class="pager" aria-label="Reservations" hidden></nav>${csvButton("reservationsCsv", "reservations")}</div><div id="reservations"></div>
         <p class="historyNote">Sustained idle requires 15 minutes of verified 0% utilization across every reserved GPU. Missing data breaks the streak. Idle GPUs remain reserved.</p>`
         }`
         : '<p class="historyNote">No readings in this window. Leave GPUpeek running to collect samples.</p>';
       if (samples) {
         plot(series, now, readings, selectedTime);
+        const timed = readings.map((row) => ({
+          time: new Date(row.ts * 1000).toISOString(),
+          ...row,
+        }));
+        const fields = Object.keys(timed[0]).filter(
+          (key) => !direct || !["free", "allocated"].includes(key),
+        );
+        download("readingsCsv", "readings", fields, timed, result);
         if (!direct) {
+          download(
+            "hoursCsv",
+            "gpu-hours",
+            ["user", "source", "gpuHours", "idleHours", "skippedHours"],
+            users,
+            result,
+          );
+          download(
+            "reservationsCsv",
+            "reservations",
+            [
+              "node",
+              "pod",
+              "user",
+              "source",
+              "count",
+              "durationSec",
+              "utilPct",
+              "memoryGiB",
+              "validSamples",
+              "expectedSamples",
+              "sustained",
+            ],
+            idle,
+            result,
+          );
           pagedTable("hours", users, accounting);
           const sorted = [...idle].sort(
             (a, b) => Number(b.sustained) - Number(a.sustained),

@@ -19,7 +19,7 @@ gpupeek = "gpupeek.cli:main"
 packages = ["gpupeek", "gpupeek.static"]
 
 [tool.setuptools.package-data]
-gpupeek = ["static/*.html", "static/*.js", "static/*.css"]
+gpupeek = ["static/*.html", "static/*.js", "static/*.css", "static/*.svg"]
 
 [tool.ruff]
 line-length = 100

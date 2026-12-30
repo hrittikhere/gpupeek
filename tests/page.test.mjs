@@ -83,6 +83,9 @@ function element(page) {
 
 /** Load the page. Each reply answers one request, and without one the request fails. */
 async function dashboard(...replies) {
+  return dashboardAt("", ...replies);
+}
+async function dashboardAt(hash, ...replies) {
   const page = {
     asked: [],
     headers: [],
@@ -158,6 +161,7 @@ async function dashboard(...replies) {
       page.headers.push(options.headers);
       await settle(1);
       if (replies[0] === NEVER) return new Promise(() => {});
+      if (replies[0]?.status) return { ok: false, ...replies.shift() };
       return {
         ok: replies.length > 0,
         headers: new Map(Object.entries(replies[0]?.headers || {})),
@@ -169,7 +173,16 @@ async function dashboard(...replies) {
     },
     setInterval: (tick) => (page.tick = tick),
     setTimeout: (run, wait) => (page.timer = { run, wait }),
-    window: { renderHistory: (cluster) => page.historyRequests.push(cluster) },
+    window: {
+      renderHistory: (cluster) => page.historyRequests.push(cluster),
+      history: { replaceState: (_, __, url) => (page.address = url) },
+    },
+    location: (page.location = { hash }),
+    sessionStorage: {
+      getItem: (name) => page.stored?.[name] ?? null,
+      setItem: (name, value) => (page.stored = { [name]: value }),
+    },
+    addEventListener: (_, listener) => (page.hashchange = listener),
   });
   vm.runInContext(asset("diagnostics.js"), context);
   vm.runInContext(asset("app.js"), context);
@@ -384,6 +397,11 @@ test("an exporter that fails shows dated metrics without verified capacity", asy
   assert.match(page.row("worker-01"), /Failed\..*GPU 3 Unverified/);
   await page.copy.onclick();
   assert.equal(page.copied, "worker-02");
+});
+
+test("the tab names the cluster", async () => {
+  const page = await dashboard(reading((data) => (data.cluster = "lab")));
+  assert.equal(page.document.title, "GPUpeek · lab");
 });
 
 test("another cluster gets nothing from the last one", async () => {
@@ -952,4 +970,42 @@ test("direct exporters show only activity, device labels and ages", async () => 
   assert.equal(page.finder.hidden, false);
   assert.equal(page.workloads.hidden, false);
   assert.equal(page.copies.hidden, false);
+});
+
+test("a private dashboard moves its key from the address to a header", async () => {
+  const page = await dashboardAt("#key=abc_-1", reading());
+  assert.equal(page.headers[0]["X-GPUpeek-Key"], "abc_-1");
+  assert.equal(page.address, "/");
+  const open = await dashboard(reading());
+  assert.equal("X-GPUpeek-Key" in open.headers[0], false);
+});
+
+test("a private dashboard explains a missing key and recovers with a new address", async () => {
+  const page = await dashboard({ status: 401 });
+  assert.match(page.loading.textContent, /dashboard is private/);
+  page.location.hash = "#key=new";
+  page.hashchange();
+  await page.answer(reading());
+  assert.equal(page.headers.at(-1)["X-GPUpeek-Key"], "new");
+  assert.equal(page.loading.hidden, true);
+  await page.refresh({ status: 401 });
+  assert.match(page.alert.textContent, /restarted with a new key/);
+});
+
+test("a saved reading is labelled, never offered for copying and not polled early", async () => {
+  const saved = reading((data) => (data.recorded = true), -86400);
+  saved.headers = { "X-GPUpeek-Age": "86400" };
+  const page = await dashboard(saved);
+  assert.match(page.sync.textContent, /^Last read/);
+  assert.match(page.notice.textContent, /last saved reading/);
+  assert.doesNotMatch(page.notice.textContent, /could not be verified/);
+  assert.equal(page.alert.textContent, "");
+  assert.equal(page.finder.hidden, true);
+  page.copy.onclick();
+  page.copyScheduler.onclick();
+  assert.equal(page.copied, undefined);
+  assert.equal(page.timer.wait, 60000);
+  // Another GPUpeek is still recording to the file.
+  const live = await dashboard(reading((data) => (data.recorded = true)));
+  assert.equal(live.finder.hidden, false);
 });

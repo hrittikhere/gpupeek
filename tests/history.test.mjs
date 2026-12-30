@@ -10,6 +10,7 @@ const app = script("app.js");
 function harness() {
   const elements = new Map();
   const requests = [];
+  const saved = [];
   let buttons = [];
 
   function element(id) {
@@ -68,8 +69,14 @@ function harness() {
   const window = {};
   const context = vm.createContext({
     window,
-    document: { getElementById: get },
+    document: { getElementById: get, createElement: () => ({ click() {} }) },
     $: get,
+    Blob: class {
+      constructor(parts) {
+        saved.push(parts.join(""));
+      }
+    },
+    URL: { createObjectURL: () => "blob:", revokeObjectURL() {} },
     icon: () => "",
     AbortController,
     setTimeout,
@@ -92,6 +99,7 @@ function harness() {
   return {
     get,
     requests,
+    saved,
     range: (value) => buttons.find((b) => Number(b.dataset.window) === value),
     render: (...args) => window.renderHistory(...args),
     toggle: (open) => {
@@ -293,4 +301,51 @@ test("direct history uses compact charts and leaves out reservations", async () 
   const card = page.get("trends").children[0];
   assert.equal(card.querySelector("b").textContent, "12.0%");
   assert.equal(card.querySelector("small").textContent, "3/4 GPUs");
+});
+
+test("CSV downloads hold every row and no spreadsheet formulas", async () => {
+  const page = harness();
+  const pending = page.open();
+  const users = Array.from({ length: 52 }, (_, i) => ({
+    user: "person-" + i,
+    source: "Pod label",
+    gpuHours: i,
+    idleHours: 0,
+    skippedHours: 0,
+  }));
+  users[0].user = '=HYPERLINK("http://outside.test","a")';
+  users[1].user = " @SUM(1)";
+  users[2].user = null;
+  page.requests[0].respond(
+    report({
+      series: [sample(840, 10), { ts: 870, free: null }, sample(900, null)],
+      users,
+    }),
+  );
+  await pending;
+  page.get("hoursCsv").onclick();
+  const lines = page.saved[0].trimEnd().split("\r\n");
+  assert.equal(lines.length, 53);
+  assert.equal(lines[0], "user,source,gpuHours,idleHours,skippedHours");
+  assert.match(lines[1], /^"'=HYPERLINK\(""http/);
+  assert.match(lines[2], /^' @SUM/);
+  assert.match(lines[3], /^,Pod label,2,/);
+  page.get("readingsCsv").onclick();
+  const [header, ...rows] = page.saved[1].trimEnd().split("\r\n");
+  assert.equal(header, "time,ts,free,gpuCount,utilPct,utilCount");
+  assert.deepEqual(rows, [
+    "1970-01-01T00:14:00.000Z,840,2,4,10,4",
+    "1970-01-01T00:15:00.000Z,900,2,4,,0",
+  ]);
+});
+
+test("a finished recording says when it ended", async () => {
+  const page = harness();
+  const pending = page.open();
+  page.requests[0].respond(
+    report({ recorded: true, series: [sample(900, 10)] }),
+  );
+  await pending;
+  assert.match(page.get("historyState").innerHTML, /^15 min to .*1970/);
+  assert.match(page.get("historyBody").innerHTML, /Last recorded reservations/);
 });
