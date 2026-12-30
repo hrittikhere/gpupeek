@@ -990,13 +990,6 @@ td:last-child {
 .detail .muted {
   color: var(--muted);
 }
-.detail .issue {
-  color: inherit;
-  font-weight: 580;
-}
-.detail .ports {
-  margin-top: 10px;
-}
 .usercell {
   font-weight: 550;
 }
@@ -1114,9 +1107,6 @@ td:last-child {
   .detail td:nth-child(4),
   .detail td:nth-child(5) {
     grid-column: span 2;
-  }
-  .detail .ports td {
-    grid-column: auto;
   }
 }
 

@@ -22,11 +22,7 @@ def compact(pod, options):
     spec, status, meta = pod["spec"], pod.get("status", {}), pod["metadata"]
     if status.get("phase") in ("Succeeded", "Failed"):
         return None
-    if not (
-        cluster.demand(spec)
-        or cluster.exporter(pod, options.exporter_namespace)
-        or cluster.link_exporter(pod, options)
-    ):
+    if not (cluster.demand(spec) or cluster.exporter(pod, options.exporter_namespace)):
         return None
     m = fields(meta, "namespace", "name", "uid", "deletionTimestamp", "ownerReferences")
     keys = options.user_keys

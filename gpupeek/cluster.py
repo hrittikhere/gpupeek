@@ -19,11 +19,10 @@ from pathlib import Path
 from time import perf_counter
 from urllib.parse import urlencode
 
-from . import dcgm, endpoints, links, scrape
+from . import dcgm, endpoints, scrape
 from .identity import attribution, audit_index, audit_status
 
 GPU = "nvidia.com/gpu"
-LINKS = "links"  # With a node name, the key of what a node exporter said about its ports
 WAIT = 15  # Seconds for kubectl proxy to start, and for each exporter on a fast connection
 MAX_REPLY = scrape.MAX_REPLY
 READY = r"Starting to serve on .*?(\d*)\n"  # From kubectl proxy. The number is a loopback port.
@@ -81,7 +80,7 @@ def items(context, resource, **query):
             return result
 
 
-def exporter(pod, namespace, kind="dcgm-exporter"):
+def exporter(pod, namespace):
     meta = pod["metadata"]
     if namespace and meta["namespace"] != namespace:
         return False
@@ -90,14 +89,7 @@ def exporter(pod, namespace, kind="dcgm-exporter"):
     labels = meta.get("labels", {})
     names = [meta["name"], labels.get("app", ""), labels.get("app.kubernetes.io/name", "")]
     names.extend(c["name"] for c in pod["spec"]["containers"])
-    return any(kind in name for name in names)
-
-
-def link_exporter(pod, options):
-    """Whether to ask this pod for the InfiniBand and RoCE ports of its node."""
-    if not getattr(options, "infiniband", False):
-        return False
-    return exporter(pod, getattr(options, "node_exporter_namespace", None), links.NAME)
+    return any("dcgm-exporter" in name for name in names)
 
 
 def host_names(n):
@@ -109,9 +101,7 @@ def host_names(n):
 
 @contextlib.contextmanager
 def gateway(context, port, owner):
-    """Run kubectl proxy for one refresh. It accepts nothing but exporter reads.
-
-    The port is a number, or several numbers when node exporters are read as well.
+    """Run kubectl proxy. It accepts nothing but exporter reads.
 
     kubectl get --raw follows a redirect sent by a pod and gives its target the user's token.
     kubectl proxy hands the redirect back, and http.client does not follow it.
@@ -122,10 +112,7 @@ def gateway(context, port, owner):
     key = "/" + secrets.token_hex()  # Other users can reach a loopback port, but not guess this
     command = ["kubectl", "--context", context, "proxy", "--api-prefix=" + key]
     command += ["--accept-hosts=^$", "--reject-methods=^[^G]"]
-    ports = "|".join(map(str, sorted({port} if isinstance(port, int) else set(port))))
-    ports = f"(?:{ports})" if "|" in ports else ports
-    # kubectl matches the path alone, so a query after it is neither needed nor checked here.
-    command.append(rf"--accept-paths=^/api/v1/namespaces/[^/]+/pods/[^/]+:{ports}/proxy/metrics$")
+    command.append(rf"--accept-paths=^/api/v1/namespaces/[^/]+/pods/[^/]+:{port}/proxy/metrics$")
     # The server URL can have a path. kubectl before 1.23 never adds it and rejects this flag.
     for extra in (["--append-server-path"], []):
         with tempfile.TemporaryDirectory(
@@ -142,6 +129,82 @@ def gateway(context, port, owner):
         if "unknown flag" not in output:
             break  # Without its path, the URL can lead to a server that must not get the token
     raise OSError(f"kubectl proxy did not start. {output[-200:]}".strip())
+
+
+class Gateways:
+    """Keep the gateway of one refresh for the next, while a dashboard is running.
+
+    A new connection to a distant cluster is slow until it has carried some data. Only one refresh
+    uses a gateway at a time. One that may no longer work is closed, never offered again.
+    """
+
+    IDLE = 330  # Seconds. The page refreshes every five minutes at most.
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.kept = None
+        self.closed = False
+        self.doubtful = set()
+
+    @staticmethod
+    def answers(address):
+        kind = socket.AF_UNIX if isinstance(address, str) else socket.AF_INET
+        with socket.socket(kind) as probe:
+            probe.settimeout(1)
+            return probe.connect_ex(address) == 0
+
+    def distrust(self, gate):
+        """Do not keep this gateway. A new one reads the kubeconfig and connects again."""
+        self.doubtful.add(gate)
+
+    @contextlib.contextmanager
+    def __call__(self, context, port, owner):
+        wanted = context, port
+        with self.lock:
+            kept, self.kept = self.kept, None
+        if kept:
+            made_for, opened, gate, used, timer = kept
+            timer.cancel()
+            # Wall time also counts while a laptop sleeps, which ends connections silently.
+            fresh = 0 <= time.time() - used < self.IDLE
+            if made_for != wanted or not fresh or not self.answers(gate[0]):
+                opened.__exit__(None, None, None)
+                kept = None
+        if not kept:
+            opened = gateway(context, port, owner)
+            gate = opened.__enter__()
+        keep = False
+        try:
+            yield gate
+            keep = gate not in self.doubtful
+        finally:
+            self.doubtful.discard(gate)
+            with self.lock:
+                keep = keep and not self.closed and self.kept is None
+                if keep:
+                    timer = threading.Timer(self.IDLE, self.expire, [gate])
+                    timer.daemon = True
+                    timer.start()
+                    self.kept = wanted, opened, gate, time.time(), timer
+            if not keep:
+                opened.__exit__(None, None, None)
+
+    def expire(self, gate=None):
+        """Close the kept gateway, or only this one if a gate is given."""
+        with self.lock:
+            if not self.kept or gate not in (None, self.kept[2]):
+                return
+            (_, opened, _, _, timer), self.kept = self.kept, None
+        timer.cancel()
+        opened.__exit__(None, None, None)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        with self.lock:
+            self.closed = True
+        self.expire()
 
 
 @contextlib.contextmanager
@@ -201,8 +264,8 @@ def fetch(gate, path, timeout):
             return reply.status, scrape.text(reply, MAX_REPLY)
 
 
-def exposition(gate, meta, port, timeout, stalled, health=None, query="", refusals=()):
-    """Return what one exporter pod says, or None and a reason why there is nothing."""
+def metrics(gate, hosts, meta, port, timeout, stalled, health=None):
+    """Return the devices of one node, or a reason why there are none."""
     if len(stalled) > 12:
         # So many failures have one cause. Do not wait the full time for each.
         timeout = min(timeout, max(4, timeout // 4))
@@ -215,25 +278,20 @@ def exposition(gate, meta, port, timeout, stalled, health=None, query="", refusa
             # Protocol fallback shares the first request's deadline.
             timeout -= perf_counter() - started
             if timeout <= 0:
-                return None, "No time left to retry the exporter."
+                return [], "No time left to retry the exporter."
         target = "https:" + pod if tls else pod
-        path = f"/api/v1/namespaces/{meta['namespace']}/pods/{target}/proxy/metrics{query}"
+        path = f"/api/v1/namespaces/{meta['namespace']}/pods/{target}/proxy/metrics"
         try:
             status, text = fetch(gate, path, timeout)
         except TimeoutError:
             if timeout >= WAIT:
                 stalled.append(pod)
-            return None, (
+            return [], (
                 f"No answer in {timeout:g} seconds. The connection to the cluster can be slow, "
                 f"or the control plane cannot reach port {port}."
             )
         except (OSError, http.client.HTTPException, ValueError):
-            return None, "The exporter sent no complete answer."
-        if status == 400:
-            # The exporter explains itself here. Say so in our words, never in those of a pod.
-            for said, meaning in dict(refusals).items():
-                if said in text:
-                    return None, meaning
+            return [], "The exporter sent no complete answer."
         if status != 400 and not (
             tls and status == 503 and "error trying to reach service" in text
         ):
@@ -241,35 +299,16 @@ def exposition(gate, meta, port, timeout, stalled, health=None, query="", refusa
     if status == 200:
         if health is not None and meta.get("uid"):
             health.tls = tls
-        return text, ""
+        # Without NODE_NAME the exporter labels samples with its own hostname, the pod name.
+        devices = dcgm.parse(text, *hosts, meta["name"])
+        return devices, "" if devices else "The exporter has no GPU readings for this node."
     # The API server explains itself in these two cases. Never repeat what a pod says. Any other
     # status can come from the pod, the API server or kubectl proxy.
     if "pods/proxy" in text:
-        return None, f"This account cannot get pods/proxy in namespace {meta['namespace']}."
+        return [], f"This account cannot get pods/proxy in namespace {meta['namespace']}."
     if "error trying to reach service" in text:
-        return None, f"The control plane got no valid answer from port {port} of the exporter."
-    return None, f"Reading the exporter failed with HTTP {status}."
-
-
-def metrics(gate, hosts, meta, port, timeout, stalled, health=None):
-    """Return the devices of one node, or a reason why there are none."""
-    text, why = exposition(gate, meta, port, timeout, stalled, health)
-    if text is None:
-        return [], why
-    # Without NODE_NAME the exporter labels samples with its own hostname, the pod name.
-    devices = dcgm.parse(text, *hosts, meta["name"])
-    return devices, "" if devices else "The exporter has no GPU readings for this node."
-
-
-def port_states(gate, meta, port, timeout, stalled, health=None):
-    """Return the InfiniBand and RoCE ports of one node, or a reason why there are none."""
-    text, why = exposition(
-        gate, meta, port, timeout, stalled, health, links.QUERY, links.REFUSALS
-    )
-    if text is None:
-        return [], why
-    ports = links.parse(text)
-    return ports, "" if ports else links.ABSENT
+        return [], f"The control plane got no valid answer from port {port} of the exporter."
+    return [], f"Reading the exporter failed with HTTP {status}."
 
 
 def patience(seconds):
@@ -285,53 +324,28 @@ def stop_if_quitting(owner):
         sys.exit()
 
 
-def telemetry(owner, context, port, exports, found, wired=None):
-    """Prioritize healthy exporters, keyed by context, exporter UID and port.
-
-    wired names the node exporters to ask for port states, as (LINKS, host).
-    """
-    wired = wired or {}
-    targets = {**exports, **wired}
+def telemetry(owner, context, port, exports, found, gateways=None):
+    """Prioritize healthy exporters, keyed by context, exporter UID and port."""
     try:
-        ports = {port, *(target[2] for target in wired.values())}
-        with gateway(context, port if len(ports) == 1 else ports, owner) as gate:
-            # Silent node exporters say nothing about DCGM exporters, and the other way round.
-            stalled, unwired = [], []
+        with (gateways or gateway)(context, port, owner) as gate:
+            stalled = []
             keys = {
-                name: (context, name, meta["namespace"], meta["name"], meta.get("uid"), port)
-                for name, (_, meta, port, _) in targets.items()
+                host: (context, host, meta["namespace"], meta["name"], meta.get("uid"), port)
+                for host, (_, meta, _, _) in exports.items()
             }
 
             def answer(host, timeout, health):
                 hosts, meta, port, limit = exports[host]
                 return metrics(gate, hosts, meta, port, min(limit, timeout), stalled, health)
 
-            def state(name, timeout, health):
-                _, meta, port, limit = wired[name]
-                return port_states(gate, meta, port, min(limit, timeout), unwired, health)
-
-            def quitting():
-                stop_if_quitting(owner)
-
-            budget = max(target[-1] for target in targets.values())
-            side = None
-            if wired:
-                # GPU readings keep their share of the requests. Ports change far less often.
-                side = threading.Thread(
-                    target=scrape.parallel,
-                    args=({n: keys[n] for n in wired}, found, state, budget, quitting),
-                    kwargs={"workers": scrape.SIDE},
-                    daemon=True,
-                )
-                side.start()
-            if exports:
-                scrape.parallel({n: keys[n] for n in exports}, found, answer, budget, quitting)
-            if side:
-                side.join()
+            budget = max(target[-1] for target in exports.values())
+            scrape.parallel(keys, found, answer, budget, lambda: stop_if_quitting(owner))
+            if gateways and (stalled or not any(found[host][0] for host in exports)):
+                gateways.distrust(gate)
     except OSError as exc:
         print(f"No telemetry from any exporter: {exc}", file=sys.stderr)
         found.update(
-            dict.fromkeys(targets, ([], "kubectl proxy did not start. The terminal shows why."))
+            dict.fromkeys(exports, ([], "kubectl proxy did not start. The terminal shows why."))
         )
 
 
@@ -549,7 +563,7 @@ def collect(options):
         hosts = {n["metadata"]["name"]: host_names(n) for n in nodes}
         down = {n["metadata"]["name"] for n in nodes if blocked(n) == "Not ready"}
         now = dt.datetime.now(dt.timezone.utc)
-        exports, jobs, cabled = {}, {}, {}
+        exports, jobs = {}, {}
         audit, missing = audit_index(options.audit_log)
         identity = dict(audit=audit_status(missing), keys=list(options.user_keys))
         waiting = 0
@@ -565,9 +579,6 @@ def collect(options):
                 # A dead node keeps its exporter pod in phase Running, so do not wait long for it.
                 limit = 3 if host in down else wait
                 exports[host] = (hosts[host], m, options.exporter_port, limit)
-            if host in hosts and host not in cabled and link_exporter(p, options):
-                limit = 3 if host in down else wait
-                cabled[host] = (hosts[host], m, options.node_exporter_port, limit)
             count = demand(s)
             if count and host:
                 job = dict(pod=m["namespace"] + "/" + m["name"], count=count, uid=m.get("uid"))
@@ -594,49 +605,28 @@ def collect(options):
             )
             if pending:
                 rows[host]["pending"] = True
-        # Ports matter where the GPUs are. A large cluster has many more nodes than that.
-        wired = {
-            (LINKS, host): target
-            for host, target in cabled.items()
-            if rows[host]["model"] != "CPU only"
-        }
 
-        def ports(host):
-            key = LINKS, host
-            return links.field(found.get(key), found.read_at.get(key))
-
-        for _, host in wired:
-            rows[host]["links"] = ports(host)
-
-        if exports or wired:
-            args = (wired,) if wired else ()
+        if exports:
+            kept = getattr(options, "gateways", None)
+            extra = {"gateways": kept} if kept else {}
             port = options.exporter_port
-            reads = pool.submit(telemetry, pool, context, port, exports, found, *args)
-            updates = scrape.updates(reads, {**exports, **wired}, found)
+            reads = pool.submit(telemetry, pool, context, port, exports, found, **extra)
+            updates = scrape.updates(reads, exports, found)
         else:
             updates = [(None, ())]
         for partial, changed in updates:
             # Reuse unchanged rows across progress batches. A row is never modified after publication.
-            for name in changed:
-                if name in wired:
-                    # The devices of this row were classified once. Only its ports are new.
-                    rows[name[1]] = dict(rows[name[1]], links=ports(name[1]))
-                    continue
-                devices, note = found[name]
-                row = inventory(by_name[name], jobs.get(name, []), devices, options.tolerate, note)
-                if name in found.read_at:
-                    row["readAt"] = found.read_at[name]
-                if (LINKS, name) in wired:
-                    row["links"] = ports(name)
-                rows[name] = row
-            shown = rows.values()
-            if wired and not partial:
-                shown = links.compared(shown)  # Every node has answered or run out of time.
+            for host in changed:
+                devices, note = found[host]
+                row = inventory(by_name[host], jobs.get(host, []), devices, options.tolerate, note)
+                if host in found.read_at:
+                    row["readAt"] = found.read_at[host]
+                rows[host] = row
             yield dict(
                 time=now.isoformat(timespec="seconds"),
                 cluster=context,
                 waiting=waiting,
                 identity=identity,
-                nodes=sorted(shown, key=lambda r: (-r["free"], not r["total"], r["name"])),
+                nodes=sorted(rows.values(), key=lambda r: (-r["free"], not r["total"], r["name"])),
                 **({"partial": partial} if partial else {}),
             )
