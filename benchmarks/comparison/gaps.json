@@ -1,0 +1,70 @@
+{
+  "scenario": "SIMULATED one missing device at the middle tick, with no staleness marker",
+  "step_seconds": 60,
+  "devices": 2,
+  "rows": [
+    {
+      "offset_seconds": 0,
+      "gpupeek": {
+        "utilPct": 50.0,
+        "memoryPct": 50.0,
+        "powerW": 400.0,
+        "utilCount": 2
+      },
+      "prometheus_default_lookback": {
+        "utilPct": 50,
+        "memoryPct": 50,
+        "powerW": 400,
+        "utilCount": 2
+      },
+      "prometheus_last_over_time_60s": {
+        "utilPct": 50,
+        "memoryPct": 50,
+        "powerW": 400,
+        "utilCount": 2
+      }
+    },
+    {
+      "offset_seconds": 60,
+      "gpupeek": {
+        "utilPct": 40.0,
+        "memoryPct": 30.0,
+        "powerW": 140.0,
+        "utilCount": 1
+      },
+      "prometheus_default_lookback": {
+        "utilPct": 57.5,
+        "memoryPct": 55,
+        "powerW": 440,
+        "utilCount": 2
+      },
+      "prometheus_last_over_time_60s": {
+        "utilPct": 40,
+        "memoryPct": 30,
+        "powerW": 140,
+        "utilCount": 1
+      }
+    },
+    {
+      "offset_seconds": 120,
+      "gpupeek": {
+        "utilPct": 37.5,
+        "memoryPct": 37.5,
+        "powerW": 320.0,
+        "utilCount": 2
+      },
+      "prometheus_default_lookback": {
+        "utilPct": 37.5,
+        "memoryPct": 37.5,
+        "powerW": 320,
+        "utilCount": 2
+      },
+      "prometheus_last_over_time_60s": {
+        "utilPct": 37.5,
+        "memoryPct": 37.5,
+        "powerW": 320,
+        "utilCount": 2
+      }
+    }
+  ]
+}

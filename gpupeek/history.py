@@ -3,7 +3,9 @@
 import datetime as dt
 import json
 import math
+import os
 import sqlite3
+import stat
 import time
 import zlib
 from collections import defaultdict
@@ -29,6 +31,21 @@ CHART_KEYS = (
     "powerCount",
 )
 DCGM_KEYS = ("ts", "utilPct", "memoryPct", "powerW")
+
+
+def connect(path, readonly=False):
+    """Open a history file. A read-only connection cannot create, migrate or prune it."""
+    if readonly:
+        return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    return sqlite3.connect(path)
+
+
+def exposed(path):
+    """Whether other accounts have any access. Windows uses ACLs, which this cannot judge."""
+    try:
+        return os.name != "nt" and bool(stat.S_IMODE(path.stat().st_mode) & 0o077)
+    except OSError:
+        return False
 
 
 def _pack(value):
@@ -98,6 +115,19 @@ def record(path, snapshot, retention_days=None):
             )
 
 
+def record_live(path, snapshot, retention_days=None):
+    """Keep write failures and timing on the live response, outside the stored row."""
+    started = time.monotonic()
+    try:
+        record(path, snapshot, retention_days)
+    except (OSError, sqlite3.Error) as exc:
+        snapshot["unsaved"] = True
+        return exc
+    snapshot.setdefault("collection", {})["commitMs"] = round(
+        1000 * (time.monotonic() - started), 2
+    )
+
+
 @dataclass
 class ReadingStats:
     count: int = 0
@@ -148,6 +178,35 @@ def readings(db):
                ORDER BY cluster,ts LIMIT 1"""
     while row := db.execute(query, row[:2]).fetchone():
         yield row
+
+
+def contexts(path):
+    """List saved contexts, most recent first, as (name, readings, first, last)."""
+    if not path.is_file():
+        raise FileNotFoundError(f"No such file: {path}")
+    with closing(connect(path, readonly=True)) as db:
+        return db.execute(
+            """SELECT cluster,count(*),min(ts),max(ts) FROM samples
+               GROUP BY cluster ORDER BY max(ts) DESC,cluster"""
+        ).fetchall()
+
+
+def latest(path, cluster):
+    """Return the last complete reading of a context without changing the file."""
+    query = "SELECT payload FROM samples WHERE cluster=? ORDER BY ts DESC"
+    with closing(connect(path, readonly=True)) as db:
+        for (payload,) in db.execute(query, (cluster,)):
+            snapshot = decode_payload(payload)
+            if not snapshot.get("partial"):
+                return snapshot
+    raise ValueError(f"No complete readings for {cluster}")
+
+
+def window_end(path, cluster, now):
+    """End at the last reading of a finished recording, and at now while one is growing."""
+    with closing(connect(path, readonly=True)) as db:
+        last = db.execute("SELECT max(ts) FROM samples WHERE cluster=?", (cluster,)).fetchone()[0]
+    return now if last is None or now - last <= SAMPLE_GAP else last
 
 
 def whole(node):
@@ -342,6 +401,10 @@ class IdleRun:
     samples: int = 1
     sustained: bool = False
     pending: dict = field(default_factory=dict)
+    first_stamps: dict = field(init=False)
+
+    def __post_init__(self):
+        self.first_stamps = self.stamps
 
     def continues(self, ts, devices, stamps, samples):
         if self.devices != devices or self.stamps.keys() != stamps.keys():
@@ -361,12 +424,23 @@ class IdleRun:
         self.samples += samples
         self.last = ts
         self.stamps = stamps
-        if self.samples >= IDLE_MINUTES + 1 and ts - self.start >= IDLE_SECONDS:
+        if (
+            self.samples >= IDLE_MINUTES + 1
+            and ts - self.start >= IDLE_SECONDS
+            and all(at - self.first_stamps[gpu] >= IDLE_SECONDS for gpu, at in stamps.items())
+        ):
             self.sustained = True
             for identity, idle in self.pending.items():
                 users[identity].idle += idle
             self.pending.clear()
         return True
+
+    def current(self, now):
+        return (
+            self.sustained
+            and now - self.last <= SAMPLE_GAP
+            and all(now - at <= SAMPLE_GAP for at in self.stamps.values())
+        )
 
 
 @dataclass
@@ -431,7 +505,7 @@ class PodHistory:
             expectedSamples=expected,
             utilPct=mean(self.util, 100),
             memoryGiB=mean(self.memory, 1 / 2**30),
-            sustained=bool(self.run and self.run.sustained and now - self.run.last <= SAMPLE_GAP),
+            sustained=bool(self.run and self.run.current(now)),
         )
 
 
@@ -631,16 +705,17 @@ def _events(rows):
         yield last, assignments, None, repeats
 
 
-def _window(path, cluster, minutes, now, *, full, columns=CHART_KEYS):
+def _window(path, cluster, minutes, now, *, full, columns=CHART_KEYS, readonly=False):
     """Fetch chart rows and optional accounting inputs in a consistent short read."""
     start = _start(minutes, now)
     if not path.is_file():
         return [], []
-    with closing(sqlite3.connect(path)) as db:
+    with closing(connect(path, readonly)) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "samples" not in tables:
             return [], []
-        lower = math.ceil(start - IDLE_SECONDS - MINUTE) if full else start
+        # Replay enough time for 16 confirmed readings even if they arrive 90 seconds apart.
+        lower = math.ceil(start - IDLE_MINUTES * SAMPLE_GAP) if full else start
         after = _prior(db, cluster, lower) if full else lower
         try:
             if "rollups" not in tables:
@@ -682,13 +757,15 @@ def _window(path, cluster, minutes, now, *, full, columns=CHART_KEYS):
         return points, events
 
 
-def chart_rows(path, cluster, minutes, now=None, *, columns=CHART_KEYS):
+def chart_rows(path, cluster, minutes, now=None, *, columns=CHART_KEYS, readonly=False):
     """Return compact points, optionally projected, without loading pod accounting data."""
     columns = tuple(columns)
     if not columns or columns[0] != "ts" or any(name not in CHART_KEYS for name in columns):
         raise ValueError("Chart columns must start with ts and use known metrics")
     now = int(time.time()) if now is None else now
-    points, _ = _window(path, cluster, minutes, now, full=False, columns=columns)
+    points, _ = _window(
+        path, cluster, minutes, now, full=False, columns=columns, readonly=readonly
+    )
     return _with_gaps(points, now, columns)
 
 
@@ -697,9 +774,9 @@ def charts(path, cluster, minutes, now=None):
     return [dict(zip(CHART_KEYS, row)) for row in chart_rows(path, cluster, minutes, now)]
 
 
-def dashboard(path, cluster, minutes, now=None):
+def dashboard(path, cluster, minutes, now=None, *, readonly=False):
     """Read a dashboard window for one context from an existing history file."""
     now = int(time.time()) if now is None else now
-    points, rows = _window(path, cluster, minutes, now, full=True)
+    points, rows = _window(path, cluster, minutes, now, full=True, readonly=readonly)
     series = [dict(zip(CHART_KEYS, row)) for row in _with_gaps(points, now)]
     return dict(series=series, **_account(_events(rows), _start(minutes, now), now))

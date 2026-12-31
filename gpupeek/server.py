@@ -1,6 +1,8 @@
 """A dashboard that is loopback-only by default, with an explicit asset allowlist."""
 
+import datetime as dt
 import gzip
+import hmac
 import json
 import os
 import re
@@ -21,8 +23,11 @@ PUBLIC = {
     "/history.css": ("history.css", "text/css"),
     "/diagnostics.js": ("diagnostics.js", "text/javascript"),
     "/diagnostics.css": ("diagnostics.css", "text/css"),
+    "/fleet.js": ("fleet.js", "text/javascript"),
+    "/fleet.css": ("fleet.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
 }
 ASSETS = Path(__file__).with_name("static")
 
@@ -33,6 +38,13 @@ def accepts_gzip(header):
         and ("=" not in item or float(item.split("=")[1]) > 0)
         for item in (s.strip().lower() for s in header.split(","))
     )
+
+
+def observed_at(reading, started):
+    """A saved reading is as old as its own timestamp, however recently it left the file."""
+    if not reading.get("recorded"):
+        return started
+    return min(started, dt.datetime.fromisoformat(reading["time"]).timestamp())
 
 
 class Frame:
@@ -85,7 +97,7 @@ class Cache:
         try:
             frame = None
             for reading in self.fetch():
-                frame = Frame(reading, self.started, frame)
+                frame = Frame(reading, observed_at(reading, self.started), frame)
                 if not frame.number:
                     frame.body()  # Prepare one complete response even when only sampling.
                 self.publish(frame=frame)
@@ -112,9 +124,8 @@ class Cache:
             if interval == "manual":
                 due = True
             elif interval or seen is not None or self.sampling:
-                period = interval or self.sampling or 60
-                if self.sampling:
-                    period = min(period, self.sampling)
+                # Automatic readers share the server's collection cadence.
+                period = self.sampling or interval or 60
                 due = not 0 <= now - self.started < period - 0.05
             else:
                 due = not 0 <= now - self.last <= 8  # Script requesting /status.
@@ -141,6 +152,9 @@ class Cache:
 
 class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
+    # Several dashboards can poll together. The default backlog of five can drop
+    # connections before the handler even has a chance to share the cached frame.
+    request_queue_size = max(64, ThreadingHTTPServer.request_queue_size)
 
     def server_bind(self):
         # HTTPServer also looks up the name of the address, which can take many seconds on macOS.
@@ -193,37 +207,74 @@ class ConcurrentReads:
                 del self.pending[key]
 
 
-def create_server(port, fetch, timeline=None, charts=None, listen="127.0.0.1"):
+def create_server(
+    port, fetch, timeline=None, charts=None, listen="127.0.0.1", *, access_key=None, fleet=None
+):
+    """Serve the dashboard. With an access key, every request for data has to send it in a header."""
     cache = Cache(fetch)
     requests = ConcurrentReads()
 
-    def history_body(window, compress):
-        minutes = int(window[2])
-        if window[1] == "charts":
-            data = charts(minutes, bool(window[3])) if charts else {"enabled": False}
-        else:
-            data = timeline(minutes) if timeline else {"enabled": False}
+    def encode(data, compress):
         body = json.dumps(data, allow_nan=False, separators=(",", ":")).encode()
         if compress and len(body) >= 4096:
             return gzip.compress(body, compresslevel=1), True
         return body, False
+
+    def history_body(window, compress, index):
+        minutes = int(window[2])
+        if fleet is not None:
+            data = fleet.window(index, minutes, window[1] == "charts", bool(window[3]))
+        elif window[1] == "charts":
+            data = charts(minutes, bool(window[3])) if charts else {"enabled": False}
+        else:
+            data = timeline(minutes) if timeline else {"enabled": False}
+        return encode(data, compress)
+
+    def detail_body(index, compress):
+        code, data = fleet.detail(index)
+        row = data["fleet"]
+        return code, row["ageSeconds"], row["revision"], encode(data, compress)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.headers.get("Host", "").partition(":")[0] not in ("127.0.0.1", "localhost"):
                 self.send_error(403)
                 return
-            if self.headers.get("Sec-Fetch-Site") == "cross-site" and self.path != "/":
+            # Another port on localhost is "same-site", so that is not enough to trust a page.
+            site = self.headers.get("Sec-Fetch-Site", "none")
+            if site not in ("same-origin", "none") and self.path != "/":
                 self.send_error(403)
                 return
             extra = {}
             compress = accepts_gzip(self.headers.get("Accept-Encoding", ""))
             zipped = False
-            if self.path in PUBLIC:
-                filename, mime = PUBLIC[self.path]
+            index, route = None, self.path
+            if fleet is not None and (
+                match := re.fullmatch(r"/cluster/(0|[1-9][0-9]{0,6})(/.*)", route)
+            ):
+                index, route = int(match[1]), match[2]
+            if self.path in PUBLIC or (index is not None and route == "/"):
+                filename, mime = PUBLIC[route]
                 code, body = 200, (ASSETS / filename).read_bytes()
+                if fleet is not None and route == "/":
+                    mode = b"data-fleet" if index is None else b"data-fleet-detail"
+                    body = body.replace(b"<html ", b"<html " + mode + b'="true" ', 1)
+            elif access_key and not hmac.compare_digest(
+                self.headers.get("X-GPUpeek-Key", "").encode(), access_key.encode()
+            ):
+                mime = "application/json"
+                code, body = 401, b'{"error":"Open the address that GPUpeek printed"}'
+            elif fleet is not None and self.path == "/fleet":
+                mime, code = "application/json", 200
+                body, zipped = requests.read(
+                    (self.path, compress), lambda: encode(fleet.overview(), compress)
+                )
+            elif fleet is not None and (index is None or index >= len(fleet.names)):
+                # Fleet readers must select a configured context explicitly.
+                self.send_error(404)
+                return
             elif window := re.fullmatch(
-                r"/(history|charts)\?minutes=(15|60|1440)(&metrics=dcgm)?", self.path
+                r"/(history|charts)\?minutes=(15|60|1440)(&metrics=dcgm)?", route
             ):
                 mime = "application/json"
                 if window[1] == "history" and window[3]:
@@ -232,12 +283,20 @@ def create_server(port, fetch, timeline=None, charts=None, listen="127.0.0.1"):
                 try:
                     code = 200
                     body, zipped = requests.read(
-                        (self.path, compress, cache.frame), lambda: history_body(window, compress)
+                        (self.path, compress, cache.frame),
+                        lambda: history_body(window, compress, index),
                     )
                 except Exception as exc:
                     code, body = 503, b'{"error":"History unavailable"}'
                     print(f"History unavailable. {reason(exc)}", file=sys.stderr)
-            elif asked := re.fullmatch(r"/status(?:\?seen=(\d{1,9}))?", self.path):
+            elif fleet is not None and re.fullmatch(r"/status(?:\?seen=(\d{1,9}))?", route):
+                mime = "application/json"
+                code, age, revision, (body, zipped) = requests.read(
+                    (index, compress), lambda: detail_body(index, compress)
+                )
+                extra["X-GPUpeek-Revision"] = f"{index}-{revision}"
+                extra["X-GPUpeek-Age"] = str(age or 0)
+            elif asked := re.fullmatch(r"/status(?:\?seen=(\d{1,9}))?", route):
                 mime = "application/json"
                 seen = asked[1] and int(asked[1])
                 interval = self.headers.get("X-GPUpeek-Interval")
@@ -268,8 +327,9 @@ def create_server(port, fetch, timeline=None, charts=None, listen="127.0.0.1"):
             )
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.end_headers()
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             try:
+                self.end_headers()
                 self.wfile.write(body)
             except (ConnectionResetError, BrokenPipeError):
                 pass

@@ -52,6 +52,15 @@ class CommandLine(unittest.TestCase):
         self.assertTrue(run.stderr.startswith("To sign in, open https://login.example\n"))
         self.assertNotIn("usage:", run.stderr)
 
+    def test_background_readers_cannot_prompt_for_credentials(self):
+        with patch.object(subprocess, "run") as run:
+            cli.log_in("lab", 45)
+            self.assertIsNone(run.call_args.kwargs["stdin"])
+            worker = threading.Thread(target=cluster.read, args=("lab", "/api/v1/nodes"))
+            worker.start()
+            worker.join()
+            self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
     def test_saved_kubectl_defaults_are_overridden(self):
         with patch.object(cluster, "kubectl") as kubectl:
             cluster.read("lab", "/api/v1/nodes")
@@ -114,8 +123,8 @@ class CommandLine(unittest.TestCase):
         for args, address in (((), "127.0.0.1"), (("--listen", "0.0.0.0"), "0.0.0.0")):
             servers, create = [], cli.create_server
 
-            def bind_only(*args):
-                servers.append(create(*args))
+            def bind_only(*args, **options):
+                servers.append(create(*args, **options))
                 raise OSError  # The address is known. Nothing has to be served.
 
             with patch.object(cli, "create_server", side_effect=bind_only):
@@ -153,8 +162,8 @@ class CommandLine(unittest.TestCase):
 
         servers, create = [], cli.create_server
 
-        def keep(*args):
-            servers.append(create(*args))
+        def keep(*args, **options):
+            servers.append(create(*args, **options))
             return servers[0]
 
         with (

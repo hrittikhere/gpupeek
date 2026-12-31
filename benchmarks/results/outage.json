@@ -1,0 +1,117 @@
+{
+  "python": "3.14.7",
+  "time_scale": 20,
+  "contexts": 90,
+  "pools": 2,
+  "context_workers_per_pool": 4,
+  "exporter_workers_per_pool": 32,
+  "modeled_interval_s": 60.0,
+  "modeled_exporter_budget_s": 15.0,
+  "expected_gpu_observations_per_phase": 3960,
+  "completed_attempts": 270,
+  "additional_background_attempts": 5,
+  "p95_scheduled_to_complete_ms": 1184.08,
+  "past_next_tick": 0,
+  "before": {
+    "p95_scheduled_to_complete_ms": 149.91,
+    "measurements": {
+      "utilCount": 3960,
+      "memoryCount": 3960,
+      "powerCount": 3960,
+      "temperatureCount": 3960,
+      "nvlinkCount": 3960
+    },
+    "exporters": {
+      "withDevices": 990,
+      "failed": 0,
+      "expired": 0,
+      "skipped": 0
+    },
+    "affected": {
+      "attempts": 9,
+      "complete": 9,
+      "p95_lag_ms": 8.16,
+      "p95_scheduled_to_complete_ms": 150.02
+    },
+    "same_pool_peers": {
+      "attempts": 36,
+      "complete": 36,
+      "p95_lag_ms": 8.93,
+      "p95_scheduled_to_complete_ms": 149.88
+    },
+    "other_pool": {
+      "attempts": 45,
+      "complete": 45,
+      "p95_lag_ms": 9.36,
+      "p95_scheduled_to_complete_ms": 149.81
+    }
+  },
+  "outage": {
+    "p95_scheduled_to_complete_ms": 1251.67,
+    "measurements": {
+      "utilCount": 3564,
+      "memoryCount": 3564,
+      "powerCount": 3564,
+      "temperatureCount": 3564,
+      "nvlinkCount": 3564
+    },
+    "exporters": {
+      "withDevices": 891,
+      "failed": 7,
+      "expired": 92,
+      "skipped": 0
+    },
+    "affected": {
+      "attempts": 9,
+      "complete": 0,
+      "p95_lag_ms": 985.01,
+      "p95_scheduled_to_complete_ms": 1747.01
+    },
+    "same_pool_peers": {
+      "attempts": 36,
+      "complete": 36,
+      "p95_lag_ms": 1038.68,
+      "p95_scheduled_to_complete_ms": 1238.6
+    },
+    "other_pool": {
+      "attempts": 45,
+      "complete": 45,
+      "p95_lag_ms": 9.46,
+      "p95_scheduled_to_complete_ms": 149.65
+    }
+  },
+  "recovery": {
+    "p95_scheduled_to_complete_ms": 345.47,
+    "measurements": {
+      "utilCount": 3960,
+      "memoryCount": 3960,
+      "powerCount": 3960,
+      "temperatureCount": 3960,
+      "nvlinkCount": 3960
+    },
+    "exporters": {
+      "withDevices": 990,
+      "failed": 0,
+      "expired": 0,
+      "skipped": 0
+    },
+    "affected": {
+      "attempts": 9,
+      "complete": 9,
+      "p95_lag_ms": 285.22,
+      "p95_scheduled_to_complete_ms": 444.97
+    },
+    "same_pool_peers": {
+      "attempts": 36,
+      "complete": 36,
+      "p95_lag_ms": 19.88,
+      "p95_scheduled_to_complete_ms": 185.78
+    },
+    "other_pool": {
+      "attempts": 45,
+      "complete": 45,
+      "p95_lag_ms": 9.9,
+      "p95_scheduled_to_complete_ms": 149.3
+    }
+  }
+}

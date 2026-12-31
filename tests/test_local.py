@@ -1,3 +1,4 @@
+import concurrent.futures as cf
 import http.client
 import io
 import json
@@ -41,10 +42,31 @@ class Local(unittest.TestCase):
         self.addCleanup(httpd.server_close)
         self.assertEqual(httpd.server_port, httpd.server_address[1])
 
+    def test_create_server_accepts_a_positional_listen_address(self):
+        with patch.object(server, "Server") as httpd:
+            server.create_server(8794, list, None, None, "0.0.0.0")
+        self.assertEqual(httpd.call_args.args[0], ("0.0.0.0", 8794))
+
+    def test_burst_of_readers_shares_one_collection(self):
+        fetch = Mock(return_value=[{"nodes": []}])
+        get = self.serve(fetch)
+        ready = threading.Barrier(16)
+
+        def read(_):
+            ready.wait(timeout=10)
+            return get("/status?seen=0", {"X-GPUpeek-Interval": "60"})
+
+        with cf.ThreadPoolExecutor(max_workers=16) as pool:
+            replies = list(pool.map(read, range(16)))
+        self.assertEqual(replies, [(200, b'{"nodes": []}')] * 16)
+        fetch.assert_called_once()
+
     def test_assets_and_loopback(self):
         get = self.serve(lambda: [demo.example()])
         for path in ("/", "/app.js", "/style.css", "/history.js", "/history.css"):
             self.assertEqual(get(path)[0], 200)
+        self.assertIn(b'href="/favicon.svg"', get("/")[1])
+        self.assertIn(b"<svg", get("/favicon.svg")[1])
         for host, code in (
             ("external.example", 403),
             ("localhost.external.example:8794", 403),

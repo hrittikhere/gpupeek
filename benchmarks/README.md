@@ -1,6 +1,99 @@
-# Reproduce the GPUpeek v0.3.0 measurements
+# GPUpeek benchmarks
 
-All inputs are fictional. These scripts run on the benchmark machine, without kubectl or a GPU. The [measured results](results/) include individual request times. No exporter URLs, database files or live snapshots are required.
+## Compare GPUpeek with Prometheus and Grafana
+
+The [current comparison](comparison/README.md) tests the same 512 synthetic GPUs at 30- and 60-second intervals. It covers instant reads, charts, full history, five concurrent readers, storage and a separate 44-GPU collector check. Follow the [reproduction steps](comparison/README.md#reproduce) to run both cadences or audit the saved timings. The [v0.3.0 results](#reproduce-the-gpupeek-v030-measurements) use the earlier one-minute fixture.
+
+## Collection and dashboard load
+
+Read the [results and architecture plan](SCALING.md). Run from the repository root using Python 3.10+ and the standard library. The following commands use fictional data. Only the HTTP experiments open sockets, all on loopback.
+
+```sh
+python3 -m benchmarks.fleet
+python3 -m benchmarks.fleet --paced
+python3 -m benchmarks.sampler
+python3 -m benchmarks.outage
+python3 -m benchmarks.fleet_cadence
+python3 -m benchmarks.fleet_reads
+python3 -m benchmarks.read_load --smoke
+python3 -m benchmarks.read_load
+```
+
+- [fleet.py](fleet.py) first runs 40, 44, 80 and 90 GPUs through the collector, with a slow node, total outage and recovery. It simulates 8–13 s replies and a 15 s budget at 1/50 time. It then runs 44, 80 and 90 simultaneous contexts through the shared exporter pool at 1/100 time, comparing unbounded starts with two contexts at once. The burst timer includes admission. Individual scrape deadlines begin on admission.
+- `--paced` runs only the staggered experiment. Each context gets one start per minute over three minutes at 1/20 time. Sample delays range from 8 to 13 s in 0.5 s steps, divided by 1, 5 or 10 depending on the case. Each pool has 32 exporter workers. These are queue sensitivity tests. Timings in JSON are actual test-clock milliseconds. CPU costs and OS scheduling do not scale with the delays.
+- [sampler.py](sampler.py) exercises the installed fleet scheduler and production collector for 44, 80 and 90 simulated contexts. It reports scheduled-to-complete percentiles including admission, coverage and recovery with a failed collection. [outage.py](outage.py) stalls all exporters for nine contexts in the same pool for one attempt. Multiply test-clock milliseconds by 20 to get modeled milliseconds.
+- [fleet_cadence.py](fleet_cadence.py) runs six scheduled 30-second intervals per context, compares two and three pools and changes how nine contexts with a shared outage are assigned. It reports missed starts separately from late completions and measures coverage against the planned number of observations. Its latency fields in seconds already include the time scale.
+- [fleet_reads.py](fleet_reads.py) verifies the four fleet read paths with 90 fictional contexts, two history writers, one failed context and 16 concurrent clients. It asserts no extra collections and checks selected-context data during the writes.
+- [read_load.py](read_load.py) exercises cached status, chart and full history routes with one or 16 clients. It validates successful responses, reports connection errors separately, counts backend calls and removes its temporary databases. Smoke mode uses 15 minutes instead of 24 hours and one round per case. Check the `errors` objects even when the script succeeds.
+
+Each command prints JSON. The original `fleet.py` and `read_load.py` baselines used GPUpeek at `e351e83`. To compare those cases with another checkout, copy those two scripts into its `benchmarks/` folder and run there. The newer scenarios require fleet mode. Keep the hardware, Python version and background load comparable.
+
+## Measure local kubectl overhead
+
+[resources.py](resources.py) uses a temporary HOME and kubeconfig, four loopback API fixtures and the installed `kubectl`. It requires `pgrep` and `ps` on macOS or Linux to count its own child processes and sum their resident sizes. It never uses the active kubeconfig. These two runs compare list and watch collection, then closing each proxy between rounds.
+
+```sh
+python3 -m benchmarks.resources
+python3 -m benchmarks.resources --ephemeral-proxies
+```
+
+## Run a bounded watch trial
+
+This optional test uses **one live Kubernetes context**. It reads nodes, active pods and DCGM exporter metrics once per minute with inventory watches and a reusable proxy. It needs the [dashboard credentials and permissions](../README.md#access-requirements). Authenticate before starting. The current context is resolved once unless you pass `--context NAME`. Use a new private output directory and keep it outside version control.
+
+```sh
+python3 -m benchmarks.soak --hours 14 --output snapshots/watch-14h
+```
+
+The test writes aggregate `samples.jsonl` and atomically updates `report.json`. Run the following in a second terminal to maintain a local `analysis.md`. Omit `--follow` to print the analysis once. The analysis only reads the local aggregates.
+
+```sh
+python3 -m benchmarks.soak_report snapshots/watch-14h --follow
+```
+
+Use a timezone-aware `--until` timestamp instead of `--hours` for a fixed cutoff. Creating `snapshots/watch-14h/STOP` stops after the current collection. The sampler starts no new rounds after its cutoff. A pending request may take longer to drain. Keep the computer awake and connected throughout.
+
+The in-memory SQLite measurement includes packing, rollup and commit. It excludes disk sync and leaves no on-disk workload snapshots. Failed inventories and missed minutes are counted separately from the whole-GPU coverage denominator. List passes include the initial inventory and count each resource separately. The report distinguishes successful exporter transport from usable data and compares later lists with watch reuse. It projects worker demand under similar delays without contacting additional clusters.
+
+### Model context worker demand
+
+```sh
+python3 -m benchmarks.capacity snapshots/watch-14h
+```
+
+[capacity.py](capacity.py) replays collection durations including inventory, proxy and exporter time at the trial's sampling interval. It compares synchronized slow periods with different starting positions in the same trace. Each pool admits four contexts at once, skipping ticks during an outstanding collection. This models the effect of queueing only. The production scheduler tests separately model contention among exporter workers.
+
+### Collect additional fields and compare cadence
+
+For a faster live trial, use a separate output directory and set the cutoff to fit the available access window. This uses the same permissions as watch mode. The report includes aggregate performance and field counts, successive observations whose core values changed, and positive or zero energy differences across adjacent matched GPU UUIDs. Counter decreases, gaps and missing devices are excluded. The identifiers exist only in process memory.
+
+```sh
+python3 -m benchmarks.soak --hours 1 --output snapshots/faster --background-watch --sample-seconds 30
+python3 -m benchmarks.soak_report snapshots/faster
+python3 -m benchmarks.capacity snapshots/faster
+```
+
+If the two trials overlap, compare the same window of scheduled starts. The report uses whole cycles of both schedules, anchored to the control, and counts missed slots and failed attempts separately. Overlapping collectors add load to the same endpoints. Without source timestamps, the number of observations cannot establish the number of distinct sensor updates.
+
+```sh
+python3 -m benchmarks.soak_report snapshots/watch-14h --compare snapshots/faster
+```
+
+To compare the disk and history effects without a cluster, run `python3 -m benchmarks.history_cadence`. It builds two fictional 44-GPU, 24-hour SQLite recordings and checks time-based accounting and every chart point.
+
+## Check a local recording
+
+The optional [coverage report](coverage.py) reads an existing history file with SQLite read-only mode. It outputs aggregate counts and timings without identifiers or raw error text. Keep live results private.
+
+```sh
+python3 -m benchmarks.coverage usage.sqlite
+```
+
+Use `--limit N` to take the first N stored rows in context and time order. The denominator is whole GPU observations. Total loss means a nonempty inventory with no usable utilization, VRAM or power measurements. A context change or gap longer than 90 seconds ends a run. In direct mode a silent exporter may have no known device count, so also monitor exporter outcomes. The last receipt time relative to the stored timestamp excludes inventory and storage and can include up to a second of timestamp rounding.
+
+## Reproduce the GPUpeek v0.3.0 measurements
+
+All inputs below are fictional. These scripts run on the benchmark machine, without kubectl or a GPU. The [measured results](results/) include individual request times. No exporter URLs, database files or live snapshots are required.
 
 ## Setup
 

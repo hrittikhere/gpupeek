@@ -243,6 +243,7 @@ class Scheduling(unittest.TestCase):
             self.assertEqual(row["provisional"], recent)
             for d in row["devices"]:
                 self.assertEqual(("used" in d, "watts" in d, d["idle"]), (not recent,) * 3)
+                self.assertEqual(d.get("provisional", False), recent)
                 self.assertIn("capacity", d)
 
     def test_recent_replacement_has_no_confirmed_free_index(self):
@@ -365,6 +366,15 @@ class Scheduling(unittest.TestCase):
         ):
             first, data = cluster.collect(opts)
             self.assertEqual(first["partial"], 1)
+            self.assertNotIn("collection", first)
+            self.assertGreaterEqual(data["collection"]["inventoryMs"], 0)
+            stats = data["collection"]["exporters"]
+            self.assertEqual(stats["budgetMs"], 15000)
+            self.assertEqual(stats["targets"], 2)
+            # Both replies name exporter A. Its data cannot count for B.
+            self.assertEqual(stats["withDevices"], 1)
+            self.assertEqual(stats["failed"], 1)
+            self.assertLessEqual(stats["maxStartDelayMs"], stats["elapsedMs"])
             waits = {n["name"]: n.get("pending", False) for n in first["nodes"]}
             self.assertEqual(waits, {"worker": True, "dead": True, "a-cpu": False})
             self.assertFalse(any("pending" in n for n in data["nodes"]))
@@ -395,8 +405,13 @@ class Scheduling(unittest.TestCase):
                 with patch.object(cluster, "time", Mock(monotonic=lambda: next(clock))):
                     list(cluster.collect(opts))
                 self.assertEqual(sorted(fetched.values()), [3, limit])
+            opts.scrape_budget = 2
+            data = list(cluster.collect(opts))[-1]
+            self.assertEqual(data["collection"]["exporters"]["budgetMs"], 2000)
+            self.assertEqual(sorted(fetched.values()), [2, 2])
             opts.no_metrics = True
             (data,) = cluster.collect(opts)
+            self.assertIsNone(data["collection"]["exporters"])
             self.assertFalse(data["nodes"][0]["verified"])
             texts = [n["telemetry"] for n in data["nodes"]]
             self.assertEqual(texts, ["Device telemetry is off."] * 2 + [""])  # No GPU, no news
@@ -593,6 +608,36 @@ class Fidelity(unittest.TestCase):
                 self.assertTrue(all(d["conflict"] for d in devices))
                 self.assertFalse(any("util" in d or "used" in d for d in devices))
                 self.assertFalse(inventory(node(), [], devices)["verified"])
+
+    def test_supplemental_only_readings_cannot_verify_free_or_allocated_devices(self):
+        devices = self.parse('XID_ERRORS{gpu="0"} 79', 'SM_CLOCK{gpu="1"} 1500')
+        row = inventory(node(), [], devices)
+        self.assertFalse(row["verified"])
+        self.assertEqual(row["free"], 2)
+        self.assertEqual([d["state"] for d in devices], ["unknown", "unknown"])
+        self.assertEqual(devices[0]["xid"], 79)
+        self.assertIn("health", row["telemetry"])
+
+        jobs = [{"pod": "ml/a", "count": 1}, {"pod": "ml/b", "count": 1}]
+        rows = (
+            'GPU_UTIL{gpu="0",namespace="ml",pod="a"} 0',
+            'XID_ERRORS{gpu="0",namespace="ml",pod="a"} 31',
+            'XID_ERRORS{gpu="1",namespace="ml",pod="b",pod_uid="b"} 79 911000',
+            'GPU_UTIL{gpu="1"} 0',
+        )
+        for order in (rows, tuple(reversed(rows))):
+            devices = self.parse(*order)
+            row = inventory(node(), jobs, devices)
+            self.assertFalse(row["verified"])
+            self.assertEqual([d["state"] for d in devices], ["allocated", "unknown"])
+            self.assertEqual([d["pod"] for d in devices], ["ml/a", ""])
+            self.assertNotIn("podUid", devices[1])
+            self.assertFalse(devices[1]["idle"])
+            self.assertEqual(devices[1]["util"], 0)
+            matched = self.parse(*order, 'FB_USED{gpu="1",namespace="ml",pod="b"} 50')
+            self.assertTrue(inventory(node(), jobs, matched)["verified"])
+            conflict = self.parse(*order, 'FB_USED{gpu="1",namespace="ml",pod="c"} 50')
+            self.assertTrue(conflict[1]["conflict"])
 
     def test_stale_explicit_samples_never_verify_a_free_gpu(self):
         for timestamp, stale in (

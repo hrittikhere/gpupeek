@@ -1,0 +1,44 @@
+{
+  "15": {
+    "gpupeek_full": {
+      "n": 1,
+      "points": 31,
+      "bytes": 31941,
+      "p95_ms": 7.968,
+      "median_ms": 7.968,
+      "durations_ms": [
+        7.968
+      ]
+    },
+    "gpupeek_charts": {
+      "n": 1,
+      "points": 31,
+      "bytes": 1216,
+      "p95_ms": 0.716,
+      "median_ms": 0.716,
+      "durations_ms": [
+        0.716
+      ]
+    },
+    "grafana_raw": {
+      "n": 1,
+      "points": 31,
+      "bytes": 4020,
+      "p95_ms": 4.912,
+      "median_ms": 4.912,
+      "durations_ms": [
+        4.912
+      ]
+    },
+    "grafana_pre": {
+      "n": 1,
+      "points": 31,
+      "bytes": 3980,
+      "p95_ms": 1.441,
+      "median_ms": 1.441,
+      "durations_ms": [
+        1.441
+      ]
+    }
+  }
+}

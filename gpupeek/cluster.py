@@ -51,9 +51,16 @@ SCALE.update({unit + "i": 1024**i for i, unit in enumerate("KMGTPE", 1)})
 
 
 def kubectl(*args, timeout=50):
-    # Its errors and the questions of login helpers go straight to the terminal.
+    # Only the foreground login may prompt. Parallel lists must never compete
+    # for the same terminal, particularly when several contexts need credentials.
+    stdin = None if threading.current_thread() is threading.main_thread() else subprocess.DEVNULL
     return subprocess.run(
-        ["kubectl", *args], check=True, stdout=subprocess.PIPE, timeout=timeout, encoding="utf-8"
+        ["kubectl", *args],
+        check=True,
+        stdin=stdin,
+        stdout=subprocess.PIPE,
+        timeout=timeout,
+        encoding="utf-8",
     ).stdout
 
 
@@ -215,6 +222,7 @@ def running(command, folder, owner):
         guard = subprocess.Popen(
             # Without -I, Python would import modules from the current folder.
             [sys.executable, "-I", "-c", GUARD, folder, *command],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=out,
             env={**os.environ, "KUBERC": "off"},  # The user's defaults could undo our options
@@ -326,8 +334,10 @@ def stop_if_quitting(owner):
 
 def telemetry(owner, context, port, exports, found, gateways=None):
     """Prioritize healthy exporters, keyed by context, exporter UID and port."""
+    opening = perf_counter()
     try:
         with (gateways or gateway)(context, port, owner) as gate:
+            gateway_ms = round(1000 * (perf_counter() - opening), 2)
             stalled = []
             keys = {
                 host: (context, host, meta["namespace"], meta["name"], meta.get("uid"), port)
@@ -340,9 +350,24 @@ def telemetry(owner, context, port, exports, found, gateways=None):
 
             budget = max(target[-1] for target in exports.values())
             scrape.parallel(keys, found, answer, budget, lambda: stop_if_quitting(owner))
-            if gateways and (stalled or not any(found[host][0] for host in exports)):
-                gateways.distrust(gate)
+            found.stats["gatewayMs"] = gateway_ms
+            if gateways:
+                # Local pool saturation alone tells us nothing about the gateway.
+                attempted = found.stats["skipped"] < len(exports)
+                if stalled or (attempted and not found.stats["withDevices"]):
+                    gateways.distrust(gate)
     except OSError as exc:
+        if isinstance(found, scrape.Results) and found.stats is None:
+            found.stats = dict(
+                gatewayFailed=True,
+                gatewayMs=round(1000 * (perf_counter() - opening), 2),
+                targets=len(exports),
+                withDevices=0,
+                failed=0,
+                expired=0,
+                skipped=len(exports),
+            )
+            found.current.update(found.prior)
         print(f"No telemetry from any exporter: {exc}", file=sys.stderr)
         found.update(
             dict.fromkeys(exports, ([], "kubectl proxy did not start. The terminal shows why."))
@@ -483,8 +508,13 @@ def inventory(n, assigned, devices, tolerate=(), note=""):
         note = f"DCGM and Kubernetes count different numbers of GPUs: {len(devices)} and {size}."
     known = bool(size and devices and not note)
     recent = {j["pod"] for j in assigned if j.get("recent")}
-    verified = known and not recent and mapped == wanted
-    if known and not mapped and wanted.keys() - recent:
+    # Keep independently matched pods visible, but never certify a node as
+    # free or a pod's full GPU count from supplemental counters alone.
+    unconfirmed = {d["pod"] for d in devices if d.get("unconfirmedMapping")}
+    verified = known and not recent and not unconfirmed and mapped == wanted
+    if known and unconfirmed:
+        note = "DCGM supplied only health or performance metrics for some device mappings."
+    elif known and not mapped and wanted.keys() - recent:
         note = "The exporter names no pods here. Check that its Kubernetes pod mapping is on."
     elif known and mapped != wanted:
         note = "DCGM and Kubernetes name different pods. This is normal while a pod starts or ends."
@@ -493,7 +523,13 @@ def inventory(n, assigned, devices, tolerate=(), note=""):
     for d in devices:
         # While pods change, an old reading can name an earlier pod with the same name.
         ambiguous = d["pod"] in recent
-        if known and not ambiguous and d["pod"] and mapped[d["pod"]] == wanted.get(d["pod"]):
+        if (
+            known
+            and not ambiguous
+            and d["pod"]
+            and d["pod"] not in unconfirmed
+            and mapped[d["pod"]] == wanted.get(d["pod"])
+        ):
             d["state"] = "allocated"
         elif verified:
             # When a GPU is not allocatable, nothing here says which one it is.
@@ -503,6 +539,7 @@ def inventory(n, assigned, devices, tolerate=(), note=""):
             for field in ("container", "podUid"):
                 d.pop(field, None)
         if ambiguous:
+            d["provisional"] = True
             for field in dcgm.READINGS:
                 d.pop(field, None)
         d["idle"] = d["state"] == "allocated" and d.get("util") == 0
@@ -559,7 +596,8 @@ def collect(options):
             a = pool.submit(items, context, "nodes")
             b = pool.submit(items, context, "pods", **live)
             nodes, pods = a.result(), b.result()
-        wait = patience(time.monotonic() - started)
+        inventory_seconds = time.monotonic() - started
+        wait = getattr(options, "scrape_budget", None) or patience(inventory_seconds)
         hosts = {n["metadata"]["name"]: host_names(n) for n in nodes}
         down = {n["metadata"]["name"] for n in nodes if blocked(n) == "Not ready"}
         now = dt.datetime.now(dt.timezone.utc)
@@ -577,7 +615,7 @@ def collect(options):
                 and exporter(p, namespace)
             ):
                 # A dead node keeps its exporter pod in phase Running, so do not wait long for it.
-                limit = 3 if host in down else wait
+                limit = min(3, wait) if host in down else wait
                 exports[host] = (hosts[host], m, options.exporter_port, limit)
             count = demand(s)
             if count and host:
@@ -622,11 +660,34 @@ def collect(options):
                 if host in found.read_at:
                     row["readAt"] = found.read_at[host]
                 rows[host] = row
-            yield dict(
+            reading = dict(
                 time=now.isoformat(timespec="seconds"),
                 cluster=context,
                 waiting=waiting,
                 identity=identity,
                 nodes=sorted(rows.values(), key=lambda r: (-r["free"], not r["total"], r["name"])),
-                **({"partial": partial} if partial else {}),
             )
+            if partial:
+                reading["partial"] = partial
+            else:
+                reading["collection"] = dict(
+                    inventoryMs=round(1000 * inventory_seconds, 2), exporters=found.stats
+                )
+                if getattr(options, "background_watch", False) and options.inventory:
+                    sources = options.inventory.sources
+                    background = dict(
+                        lists=sum(source.lists for source in sources),
+                        renewals=sum(source.renewals for source in sources),
+                        failures=0,
+                    )
+                    for source in sources:
+                        # Derive the total from the same snapshot as the breakdown.
+                        reasons = getattr(source, "renewal_failure_reasons", None)
+                        if reasons is None:
+                            background["failures"] += source.renewal_failures
+                        elif reasons:
+                            background["failures"] += sum(reasons.values())
+                            if source.kind in ("nodes", "pods"):
+                                background.setdefault("failureReasons", {})[source.kind] = reasons
+                    reading["collection"]["backgroundWatch"] = background
+            yield reading

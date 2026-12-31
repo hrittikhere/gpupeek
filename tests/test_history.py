@@ -380,3 +380,83 @@ class History(unittest.TestCase):
         self.assertEqual([u["idleHours"] for u in result["users"]], [0.4833, 0.0167])
         for user in result["users"]:
             self.assertEqual(user["gpuHours"], user["idleHours"])
+
+    def test_dense_recordings_keep_reservation_estimates_and_chart_gaps_time_based(self):
+        for cadence in (20, 30):
+            with self.subTest(cadence=cadence):
+                name = str(cadence)
+                offsets = (0, cadence, 2 * cadence, 2 * cadence + 90, 2 * cadence + 181)
+                before_gap = START + offsets[-1] + 360
+                now = before_gap + 361
+                rows = [reading(START + offset, name) for offset in offsets]
+                rows[1][1]["nodes"][0].update(devices=[], verified=False)
+                self.record(*rows, reading(before_gap, name), reading(now, name))
+                result = history.dashboard(self.path, name, 60, now)
+                self.assertEqual(result["series"], history.charts(self.path, name, 60, now))
+                points = result["series"]
+                self.assertIsNone(points[1]["utilPct"])
+                self.assertEqual(points[1]["allocated"], 2)
+                self.assertEqual([p["ts"] for p in points if p["gpuCount"] is None], [
+                    START + offsets[2] + 90 + 60,
+                    START + offsets[-1] + 60,
+                    before_gap + 60,
+                ])
+                hours = round(2 * (before_gap - START) / 3600, 4)
+                skipped = round(2 * (now - before_gap) / 3600, 4)
+                self.assertEqual(result["users"][0]["gpuHours"], hours)
+                self.assertEqual(result["users"][0]["skippedHours"], skipped)
+                report = next(row for row in history.report(self.path) if row["cluster"] == name)
+                self.assertEqual(report["estimated_gpu_hours"], hours)
+                self.assertEqual(report["skipped_gpu_hours"], skipped)
+
+    def test_dense_idle_requires_fifteen_minutes_on_each_explicit_sample_clock(self):
+        for cadence in (20, 30):
+            with self.subTest(cadence=cadence):
+                name = str(cadence)
+                cutoff = START + 900
+                rows = [reading(ts, name) for ts in range(START, cutoff + 1, cadence)]
+                for ts, snap in rows:
+                    first, second = snap["nodes"][0]["devices"]
+                    first["sampleAt"] = ts
+                    second["sampleAt"] = ts - (ts - START) // 15
+                self.record(*rows)
+                result = history.dashboard(self.path, name, 15, cutoff)
+                self.assertEqual(result["users"][0]["gpuHours"], 0.5)
+                self.assertEqual(result["users"][0]["idleHours"], 0)
+                self.assertFalse(result["idle"][0]["sustained"])
+
+                ts, snap = reading(cutoff + cadence, name)
+                first, second = snap["nodes"][0]["devices"]
+                first["sampleAt"], second["sampleAt"] = ts, cutoff
+                self.record((ts, snap))
+                result = history.dashboard(self.path, name, 15, ts)
+                self.assertEqual(result["users"][0]["idleHours"], 0.5)
+                self.assertTrue(result["idle"][0]["sustained"])
+
+    def test_dense_idle_window_replays_slow_exporter_clocks_before_start(self):
+        for cadence, source_gap in ((20, 80), (30, 90)):
+            with self.subTest(cadence=cadence):
+                name = str(cadence)
+                end = START + 18 * source_gap
+                rows = [reading(ts, name) for ts in range(START, end + 1, cadence)]
+                for ts, snap in rows:
+                    for device in snap["nodes"][0]["devices"]:
+                        device["sampleAt"] = ts - (ts - START) % source_gap
+                now = end - source_gap + 900
+                self.record(*rows)
+                result = history.dashboard(self.path, name, 15, now)
+                self.assertEqual(result, history.summarize(rows, 15, now))
+                self.assertEqual(result["users"][0]["idleHours"], round(2 * source_gap / 3600, 4))
+
+    def test_expired_explicit_evidence_ends_current_idle_without_removing_past_hours(self):
+        rows = [reading(ts) for ts in range(START, START + 901, 20)]
+        for ts, snap in rows:
+            for device in snap["nodes"][0]["devices"]:
+                device["sampleAt"] = ts - 75
+        self.record(*rows)
+        now = rows[-1][0]
+        result = history.dashboard(self.path, "research", 15, now)
+        self.assertTrue(result["idle"][0]["sustained"])
+        result = history.dashboard(self.path, "research", 15, now + 20)
+        self.assertFalse(result["idle"][0]["sustained"])
+        self.assertEqual(result["users"][0]["idleHours"], round(2 * 880 / 3600, 4))

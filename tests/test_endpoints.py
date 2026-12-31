@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from gpupeek import cli, cluster, endpoints, history
+from gpupeek import cli, cluster, dcgm, endpoints, history
 
 
 class Standalone(unittest.TestCase):
@@ -77,6 +77,16 @@ class Standalone(unittest.TestCase):
         self.assertNotEqual(key, endpoints.validate([a]))
         self.assertNotEqual(key, endpoints.validate([a.replace("9400", "9401"), b]))
 
+    def test_supplemental_pod_label_does_not_attribute_direct_activity(self):
+        devices = dcgm.parse(
+            'DCGM_FI_DEV_GPU_UTIL{gpu="0"} 75\n'
+            'DCGM_FI_DEV_XID_ERROR{gpu="0",pod="old",namespace="ml",pod_uid="a"} 79'
+        )
+        (device,) = endpoints.row("alias", devices)["devices"]
+        self.assertEqual((device["state"], device["util"]), ("active", 0.75))
+        self.assertEqual(device["pod"], "")
+        self.assertNotIn("podUid", device)
+
     def test_multiple_exporters_are_telemetry_only(self):
         now = int(time.time())
         sample = (
@@ -94,6 +104,12 @@ class Standalone(unittest.TestCase):
         self.assertTrue(all(n["pending"] for n in first["nodes"]))
         self.assertTrue(final["standalone"])
         self.assertNotIn("partial", final)
+        self.assertNotIn("collection", first)
+        stats = final["collection"]["exporters"]
+        self.assertEqual(stats["targets"], 2)
+        self.assertEqual(stats["withDevices"], 1)
+        self.assertEqual(stats["failed"], 1)
+        self.assertEqual(stats["skipped"] + stats["expired"], 0)
         self.assertEqual(final["cluster"], endpoints.validate(options.endpoints))
         self.assertNotIn(url, json.dumps(final))
         self.assertNotIn("do not display", json.dumps(final))

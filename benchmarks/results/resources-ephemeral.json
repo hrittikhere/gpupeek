@@ -1,0 +1,37 @@
+{
+  "python": "3.14.7",
+  "platform": "Darwin",
+  "contexts": 4,
+  "period_s": 3,
+  "gpus_per_context": 44,
+  "rss_note": "Child RSS only. Shared pages count once per process. Not peak or unique memory.",
+  "runs": [
+    {
+      "watch": false,
+      "ephemeral_proxies": true,
+      "cold": {
+        "completed_contexts": 4,
+        "verified_gpus": 176,
+        "median_inventory_ms": 38.91,
+        "median_gateway_ms": 49.36,
+        "median_duration_ms": 117.28
+      },
+      "repeat": {
+        "completed_contexts": 4,
+        "verified_gpus": 176,
+        "median_inventory_ms": 66.6,
+        "median_gateway_ms": 71.67,
+        "median_duration_ms": 163.4
+      },
+      "requests": {
+        "lists": 16,
+        "metrics": 88
+      },
+      "idle_after_repeat": {
+        "children": 0,
+        "summed_rss_mib": 0
+      },
+      "shutdown_ms": 0.62
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "python": "3.14.7",
+  "contexts": 90,
+  "failed_contexts": 1,
+  "gpus_per_healthy_context": 44,
+  "clients": 16,
+  "bursts_per_route": 5,
+  "writer_commits_during_reads": [
+    63,
+    66
+  ],
+  "extra_collections": 0,
+  "reads": {
+    "fleet": {
+      "verified": 80,
+      "p95_ms": 27.933
+    },
+    "status": {
+      "verified": 80,
+      "p95_ms": 5.936
+    },
+    "charts": {
+      "verified": 80,
+      "p95_ms": 7.767
+    },
+    "history": {
+      "verified": 80,
+      "p95_ms": 11.835
+    }
+  }
+}
