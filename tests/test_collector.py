@@ -609,6 +609,36 @@ class Fidelity(unittest.TestCase):
                 self.assertFalse(any("util" in d or "used" in d for d in devices))
                 self.assertFalse(inventory(node(), [], devices)["verified"])
 
+    def test_supplemental_only_readings_cannot_verify_free_or_allocated_devices(self):
+        devices = self.parse('XID_ERRORS{gpu="0"} 79', 'SM_CLOCK{gpu="1"} 1500')
+        row = inventory(node(), [], devices)
+        self.assertFalse(row["verified"])
+        self.assertEqual(row["free"], 2)
+        self.assertEqual([d["state"] for d in devices], ["unknown", "unknown"])
+        self.assertEqual(devices[0]["xid"], 79)
+        self.assertIn("health", row["telemetry"])
+
+        jobs = [{"pod": "ml/a", "count": 1}, {"pod": "ml/b", "count": 1}]
+        rows = (
+            'GPU_UTIL{gpu="0",namespace="ml",pod="a"} 0',
+            'XID_ERRORS{gpu="0",namespace="ml",pod="a"} 31',
+            'XID_ERRORS{gpu="1",namespace="ml",pod="b",pod_uid="b"} 79 911000',
+            'GPU_UTIL{gpu="1"} 0',
+        )
+        for order in (rows, tuple(reversed(rows))):
+            devices = self.parse(*order)
+            row = inventory(node(), jobs, devices)
+            self.assertFalse(row["verified"])
+            self.assertEqual([d["state"] for d in devices], ["allocated", "unknown"])
+            self.assertEqual([d["pod"] for d in devices], ["ml/a", ""])
+            self.assertNotIn("podUid", devices[1])
+            self.assertFalse(devices[1]["idle"])
+            self.assertEqual(devices[1]["util"], 0)
+            matched = self.parse(*order, 'FB_USED{gpu="1",namespace="ml",pod="b"} 50')
+            self.assertTrue(inventory(node(), jobs, matched)["verified"])
+            conflict = self.parse(*order, 'FB_USED{gpu="1",namespace="ml",pod="c"} 50')
+            self.assertTrue(conflict[1]["conflict"])
+
     def test_stale_explicit_samples_never_verify_a_free_gpu(self):
         for timestamp, stale in (
             ("1000000", False),

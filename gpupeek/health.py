@@ -26,6 +26,7 @@ def summarize(snapshot):
     active_power = history.ReadingStats()
     stats = {field: history.ReadingStats() for field in EXTRA_METRICS}
     performance = {}
+    deadlines, device_expiries = {}, []
     devices = verified = active = provisional = 0
     last_read = oldest = None
     for node in snapshot.get("nodes", ()):
@@ -53,7 +54,7 @@ def summarize(snapshot):
                 active += 1
                 if watts is not None:
                     active_power.add(watts)
-            observed = util is not None or watts is not None
+            observed = set()
             for field in dcgm.PERFORMANCE.intersection(device):
                 maximum = 1 if field in dcgm.RATIOS or field == "remapFailed" else float("inf")
                 value = history.measured(device, field, maximum)
@@ -61,21 +62,35 @@ def summarize(snapshot):
                     if field not in performance:
                         performance[field] = history.ReadingStats()
                     performance[field].add(value)
-                    observed = True
+                    observed.add(field)
             for field, reading in stats.items():
                 value = history.measured(device, field)
                 if value is not None:
                     reading.add(int(value > 0) if field == "xid" else value)
-                    observed = True
-            devices += observed or any(
+                    observed.add(field)
+            core = util is not None or watts is not None or any(
                 history.measured(device, field) is not None for field in dcgm.MEMORY
             )
+            devices += core or bool(observed)
+            # Withhold a metric when its oldest contributor expires. A device
+            # still reports until its last measurement expires, independently.
+            expiry = device.get("supplementalExpiresAt")
+            if expiry:
+                for field in observed.intersection(expiry):
+                    end = expiry[field]
+                    deadlines[field] = min(end, deadlines.get(field, end))
+                if not core and observed and observed.issubset(expiry):
+                    device_expiries.append(max(expiry[field] for field in observed))
             verified += placement
 
     point = fleet.summary(None)
     point.pop("ts")
     if oldest is not None:
         point.update(oldestSampleAt=oldest, telemetryExpiresAt=oldest + dcgm.SAMPLE_AGE)
+    if deadlines:
+        point["supplementalExpiresAt"] = deadlines
+    if device_expiries:
+        point["deviceExpiries"] = sorted(device_expiries)
     if last_read is not None:
         point["lastReadAt"] = last_read
     if performance:
@@ -109,3 +124,22 @@ def summarize(snapshot):
         total = reading.peak if field == "temperature" else reading.total
         point[value] = total if reading.count else None
     return point
+
+
+def expire_supplemental(row, now):
+    """Apply per-metric expiry to a detached live summary, preserving core readings."""
+    for field, end in row.get("supplementalExpiresAt", {}).items():
+        if now < end:
+            continue
+        if field in dcgm.PERFORMANCE:
+            row.get("performance", {}).pop(field, None)
+        else:
+            count, value = EXTRA_METRICS[field]
+            row[count], row[value] = 0, None
+    if not row.get("performance"):
+        row.pop("performance", None)
+    if deadlines := row.pop("deviceExpiries", None):
+        remaining = [end for end in deadlines if now < end]
+        row["deviceCount"] -= len(deadlines) - len(remaining)
+        if remaining:
+            row["deviceExpiries"] = remaining

@@ -74,6 +74,7 @@ PROFILING = {
 PERFORMANCE = {name for name, _ in (DEVICE_PERFORMANCE | PROFILING).values()}
 RATIOS = {name for name in PERFORMANCE if name.endswith("Util")} | {"util"}
 READINGS = ({name for name, _ in FIELDS.values()} - {"capacity"}) | PERFORMANCE
+READINGS.add("supplementalExpiresAt")
 MEMORY = {"used", "freeBytes", "reserved", "capacity"}
 INTEGER_HEALTH = {
     "xid",
@@ -161,6 +162,7 @@ def parse(raw, *hosts, now=None):
     # Repeated labels across metric families are common. Bound cache memory per scrape.
     cache = {}
     data, priorities = {}, {}
+    core_claims = {}
     reported_host = ""
     for line in raw.splitlines():
         if not line.startswith("DCGM_FI_"):
@@ -232,6 +234,8 @@ def parse(raw, *hosts, now=None):
         if uuid and dev.setdefault("uuid", uuid) != uuid:
             dev["conflict"] = dev["identityConflict"] = True
         if not health:
+            if pod or idx not in core_claims:
+                core_claims[idx] = pod
             if at is not None:
                 dev["sampleAt"] = min(at, dev.get("sampleAt", at))
             if stale:
@@ -251,9 +255,19 @@ def parse(raw, *hosts, now=None):
         if before is None or priority < before:
             priorities[identity] = priority
             dev[name] = v
+            # Only the chosen alias contributes to expiry. A preferred untimed
+            # reading must also supersede a timestamp from a lower priority one.
+            if health and "supplementalExpiresAt" in dev:
+                dev["supplementalExpiresAt"].pop(name, None)
+                if not dev["supplementalExpiresAt"]:
+                    del dev["supplementalExpiresAt"]
         elif priority == before and dev[name] != v:
             # A higher-priority physical reading can still resolve this ambiguity.
             dev[name] = None
+        if health and at is not None and priority == priorities[identity]:
+            deadlines = dev.setdefault("supplementalExpiresAt", {})
+            expiry = at + SAMPLE_AGE
+            deadlines[name] = min(expiry, deadlines.get(name, expiry))
 
     by_uuid = {}
     for dev in data.values():
@@ -279,6 +293,10 @@ def parse(raw, *hosts, now=None):
             if dev.get("identityConflict"):
                 dev.pop("uuid", None)
             continue
+        # A health counter can name an older workload or provide the only
+        # evidence for a GPU index. Neither can establish current placement.
+        if not dev.get("mig") and core_claims.get(dev["id"]) != dev["pod"]:
+            dev["unconfirmedMapping"] = True
         if "capacity" not in dev and "used" in dev and "freeBytes" in dev:
             dev["capacity"] = dev["used"] + dev["freeBytes"] + dev.get("reserved", 0)
         if dev.get("capacity", 1) <= 0 or dev.get("used", 0) > dev.get("capacity", math.inf):

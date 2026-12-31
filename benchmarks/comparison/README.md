@@ -68,7 +68,9 @@ To check the published numbers from a clean checkout, run `cd benchmarks/compari
 
 To check the missing-device fixture without starting services, run `PYTHONPATH="$PWD" python3 benchmarks/comparison/gaps.py --gpupeek-only` from the repository root. The full sequence below also verifies the selectors through Prometheus and Grafana.
 
-Run from the repository root with the local GPUpeek working tree, Python 3.10+ without optimization, kubectl, and standalone distributions. This run used Apple M5, macOS 27.3 arm64, Python 3.14.7, SQLite 3.53.4, Prometheus and promtool 3.17.0, Grafana OSS 13.4.1. The checkout included local edits beyond e351e83. [Source hashes](source.sha256) cover the query code and the fleet scheduler used for the collector check. We repeated the collector check after adding scheduler counters and renewal diagnostics. The stored-data tests bypass the scheduler. Allow 2 GiB of scratch space beyond the distributions. The commands leave fresh results in WORK.
+Run from the repository root with the local GPUpeek working tree, Python 3.10+ without optimization, kubectl, and standalone distributions. This run used Apple M5, macOS 27.3 arm64, Python 3.14.7, SQLite 3.53.4, Prometheus and promtool 3.17.0, Grafana OSS 13.4.1. Allow 2 GiB of scratch space beyond the distributions. The commands leave fresh results in WORK.
+
+The [original source manifest](measured.sha256) matches commit `b0604ff`. We repeated the collector check after adding scheduler counters and renewal diagnostics. The stored-data tests bypass the scheduler. The [reviewed source manifest](source.sha256) below also includes the subsequent changes to metric expiry, placement checks, history diagnostics and server arguments. The published timings predate those review fixes.
 
 ```sh
 set -e

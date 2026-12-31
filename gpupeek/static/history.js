@@ -216,6 +216,7 @@
       .join("");
   }
   function download(id, label, columns, rows, { now, simulated }) {
+    const windowMinutes = minutes;
     $(id).onclick = () => {
       const stamp = new Date(now * 1000).toISOString().slice(0, 16);
       const link = document.createElement("a");
@@ -223,7 +224,7 @@
         new Blob([csv(columns, rows)], { type: "text/csv" }),
       );
       link.href = url;
-      link.download = `gpupeek-${simulated ? "demo-" : ""}${label}-${minutes}m-${stamp.replace(":", "")}Z.csv`;
+      link.download = `gpupeek-${simulated ? "demo-" : ""}${label}-${windowMinutes}m-${stamp.replace(":", "")}Z.csv`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     };

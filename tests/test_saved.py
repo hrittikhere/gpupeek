@@ -56,7 +56,7 @@ class Saved(unittest.TestCase):
         ):
             code, out, err = self.run_cli(*args)
         self.assertEqual(code, 0, err)
-        return create.call_args.args, out, browser
+        return create.call_args, out, browser
 
     def test_open_prints_the_last_reading_of_the_most_recent_context(self):
         self.record("old-lab", 0)
@@ -78,7 +78,8 @@ class Saved(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM rollups")  # An older GPUpeek saved no summaries.
         before = self.digest()
-        (_, readings, timeline, charts, _), _, _ = self.dashboard("--open", self.path)
+        call, _, _ = self.dashboard("--open", self.path)
+        _, readings, timeline, charts = call.args
         self.assertEqual(len(list(readings())), 1)
         saved = timeline(15)
         self.assertEqual(saved["now"], START + 19 * 60)  # The window ends with the recording.
@@ -90,7 +91,8 @@ class Saved(unittest.TestCase):
 
     def test_open_follows_a_recorder_that_is_running(self):
         self.record("lab", 0)
-        (_, readings, _, _, _), _, _ = self.dashboard("--open", self.path)
+        call, _, _ = self.dashboard("--open", self.path)
+        _, readings, _, _ = call.args
         self.record("lab", 1)
         (current,) = readings()
         self.assertEqual(current["time"], reading(START + 60)[1]["time"])
@@ -126,11 +128,13 @@ class Saved(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
 
     def test_private_prints_the_key_and_starts_no_browser(self):
-        args, out, browser = self.dashboard("--demo", "--private")
-        self.assertGreater(len(args[4]), 40)
-        self.assertRegex(out, r"http://127\.0\.0\.1:1/#key=" + re.escape(args[4]) + r"\s")
+        call, out, browser = self.dashboard("--demo", "--private")
+        key = call.kwargs["access_key"]
+        self.assertGreater(len(key), 40)
+        self.assertRegex(out, r"http://127\.0\.0\.1:1/#key=" + re.escape(key) + r"\s")
         browser.assert_not_called()
-        self.assertIsNone(self.dashboard("--demo", "--no-browser")[0][4])
+        call, _, _ = self.dashboard("--demo", "--no-browser")
+        self.assertIsNone(call.kwargs["access_key"])
 
     def test_private_data_needs_the_key(self):
         calls = []
@@ -139,7 +143,9 @@ class Saved(unittest.TestCase):
             calls.append(1)
             return [demo.example()]
 
-        httpd = server.create_server(0, fetch, lambda m: {}, lambda m, d: {}, "right-key")
+        httpd = server.create_server(
+            0, fetch, lambda m: {}, lambda m, d: {}, access_key="right-key"
+        )
         self.addCleanup(httpd.server_close)
         threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(httpd.shutdown)

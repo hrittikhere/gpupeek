@@ -151,6 +151,50 @@ DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS{gpu="0"} 2
         self.assertEqual(report["thermalThrottleSeconds"], 1)
         self.assertEqual(report["oldestSampleAt"], NOW)
 
+    def test_supplemental_expiry_follows_the_selected_value_in_either_order(self):
+        rows = (
+            f'XID_ERRORS{{gpu="0"}} 79 {(NOW - 60) * 1000}',
+            'XID_ERROR{gpu="0"} 31',
+            f'SM_CLOCK_HERTZ{{gpu="0",pod="p"}} 1000000000 {(NOW - 50) * 1000}',
+            f'SM_CLOCK{{gpu="0"}} 1500 {(NOW - 10) * 1000}',
+            f'ECC_SBE_VOL_TOTAL{{gpu="0"}} 4 {(NOW - 20) * 1000}',
+            f'ECC_SBE_VOL_TOTAL{{gpu="0"}} 4 {(NOW - 30) * 1000}',
+            f'XID_ERROR{{gpu="1"}} 31 {(NOW - 80) * 1000}',
+            f'XID_ERROR{{gpu="1"}} 79 {(NOW - 70) * 1000}',
+        )
+        for order in (rows, tuple(reversed(rows))):
+            device, conflict = metrics(*order)
+            self.assertEqual(device["xid"], 31)
+            self.assertEqual(device["smClockHz"], 1.5e9)
+            self.assertEqual(
+                device["supplementalExpiresAt"], {"smClockHz": NOW + 80, "eccSbe": NOW + 60}
+            )
+            self.assertTrue(conflict["conflict"])
+            self.assertNotIn("supplementalExpiresAt", conflict)
+
+    def test_device_coverage_expires_only_after_the_last_metric(self):
+        devices = metrics(
+            f'XID_ERROR{{gpu="0"}} 31 {(NOW - 80) * 1000}',
+            f'SM_CLOCK{{gpu="0"}} 1200 {(NOW - 60) * 1000}',
+            f'ECC_DBE_VOL_TOTAL{{gpu="1"}} 4 {(NOW - 70) * 1000}',
+            'SM_CLOCK{gpu="1"} 1500',
+            f'XID_ERROR{{gpu="2"}} 79 {(NOW - 89) * 1000}',
+        )
+        devices[-1]["provisional"] = True
+        report = health.summarize({"nodes": [{"total": 3, "devices": devices}]})
+        self.assertNotIn("telemetryExpiresAt", report)
+        self.assertEqual(report["supplementalExpiresAt"]["xid"], NOW + 10)
+        self.assertEqual(report["deviceExpiries"], [NOW + 30])
+        health.expire_supplemental(report, NOW + 10)
+        self.assertEqual((report["deviceCount"], report["xidCount"]), (2, 0))
+        self.assertEqual(report["eccDbeTotal"], 4)
+        health.expire_supplemental(report, NOW + 30)
+        self.assertEqual((report["deviceCount"], report["eccDbeCount"]), (1, 0))
+        self.assertNotIn("performance", report)
+        self.assertNotIn("deviceExpiries", report)
+        health.expire_supplemental(report, NOW + 40)
+        self.assertEqual(report["deviceCount"], 1)
+
 
 class HealthSummaryTests(unittest.TestCase):
     def test_weighted_metrics_have_independent_and_intersecting_coverage(self):

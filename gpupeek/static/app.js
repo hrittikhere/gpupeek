@@ -161,11 +161,15 @@ const missing = (r) =>
   r.reason || excluded(r) ? 0 : r.total - r.free - r.allocated;
 const provisional = (r) => r.provisional || r.jobs?.some((j) => j.recent);
 const gpuNodes = () => data.nodes.filter((r) => r.total && !excluded(r));
-const outOfDate = () =>
-  !!(data?.fleet?.stale || data?.fleet?.failed) ||
-  (fleetDetail
-    ? error || Date.now() - received >= collectionCadence(data?.fleet?.interval) * 2000
-    : Date.now() - received > Math.max(120, dashboardInterval() * 2) * 1000);
+const outOfDate = () => {
+  const age = Date.now() - received;
+  // Saved history uses a 90-second gap regardless of the browser's refresh preference.
+  if (data?.recorded) return age > 90000;
+  if (fleetDetail)
+    return error || data?.fleet?.stale || data?.fleet?.failed ||
+      age >= collectionCadence(data?.fleet?.interval) * 2000;
+  return age > Math.max(120, dashboardInterval() * 2) * 1000;
+};
 // Explicit DCGM timestamps use a tighter limit than the dashboard refresh
 // interval. Recheck on copy as well as on the next visible timer tick.
 function sampleExpired(d) {
@@ -1324,7 +1328,7 @@ $("interval").onchange = () => {
 };
 function checkAges() {
   if (!data || document.hidden) return;
-  if (outOfDate() !== renderedStale || Date.now() > sampleDeadline) render();
+  if (outOfDate() !== renderedStale || Date.now() >= sampleDeadline) render();
   else if (Date.now() >= nextAge) {
     nextAge = Infinity;
     drawRows();

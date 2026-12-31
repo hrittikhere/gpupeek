@@ -508,8 +508,13 @@ def inventory(n, assigned, devices, tolerate=(), note=""):
         note = f"DCGM and Kubernetes count different numbers of GPUs: {len(devices)} and {size}."
     known = bool(size and devices and not note)
     recent = {j["pod"] for j in assigned if j.get("recent")}
-    verified = known and not recent and mapped == wanted
-    if known and not mapped and wanted.keys() - recent:
+    # Keep independently matched pods visible, but never certify a node as
+    # free or a pod's full GPU count from supplemental counters alone.
+    unconfirmed = {d["pod"] for d in devices if d.get("unconfirmedMapping")}
+    verified = known and not recent and not unconfirmed and mapped == wanted
+    if known and unconfirmed:
+        note = "DCGM supplied only health or performance metrics for some device mappings."
+    elif known and not mapped and wanted.keys() - recent:
         note = "The exporter names no pods here. Check that its Kubernetes pod mapping is on."
     elif known and mapped != wanted:
         note = "DCGM and Kubernetes name different pods. This is normal while a pod starts or ends."
@@ -518,7 +523,13 @@ def inventory(n, assigned, devices, tolerate=(), note=""):
     for d in devices:
         # While pods change, an old reading can name an earlier pod with the same name.
         ambiguous = d["pod"] in recent
-        if known and not ambiguous and d["pod"] and mapped[d["pod"]] == wanted.get(d["pod"]):
+        if (
+            known
+            and not ambiguous
+            and d["pod"]
+            and d["pod"] not in unconfirmed
+            and mapped[d["pod"]] == wanted.get(d["pod"])
+        ):
             d["state"] = "allocated"
         elif verified:
             # When a GPU is not allocatable, nothing here says which one it is.

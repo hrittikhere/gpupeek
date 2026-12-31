@@ -454,7 +454,13 @@ def serve(parser, options, readings, timeline=None, charts=None, fleet=None):
     key = secrets.token_urlsafe(32) if options.private else None
     try:
         server = create_server(
-            options.port, readings, timeline, charts, key, listen=options.listen, fleet=fleet
+            options.port,
+            readings,
+            timeline,
+            charts,
+            listen=options.listen,
+            access_key=key,
+            fleet=fleet,
         )
     except OSError:
         parser.error(f"Cannot bind {options.listen}:{options.port}. Try another --port.")

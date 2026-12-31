@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from gpupeek import cli, cluster, demo, history, multicluster, server
+from gpupeek import cli, cluster, dcgm, demo, history, multicluster, server
 
 
 def options(**changes):
@@ -194,15 +194,49 @@ class Dashboard(unittest.TestCase):
             self.assertEqual(report["totals"]["utilPct"], 75)
             self.assertNotIn("_ids", json.dumps(report))
 
+    def test_expired_optional_fields_do_not_discard_current_utilization(self):
+        now = int(time.time())
+
+        def dated(opts):
+            data = list(reading(opts))[-1]
+            data["nodes"][0]["devices"] = dcgm.parse(
+                f'DCGM_FI_DEV_GPU_UTIL{{gpu="0"}} 75 {now * 1000}\n'
+                f'DCGM_FI_DEV_XID_ERRORS{{gpu="0"}} 79 {(now - 85) * 1000}\n'
+                f'DCGM_FI_PROF_PIPE_TENSOR_ACTIVE{{gpu="0"}} 0.9 {(now - 85) * 1000}\n'
+                f'DCGM_FI_DEV_SM_CLOCK{{gpu="0"}} 1500 {(now - 30) * 1000}',
+                now=now,
+            )
+            yield data
+
+        view, _ = self.start(dated, fleet=["a"])
+        initial = view.overview()["rows"][0]
+        self.assertEqual(initial["xidGpus"], 1)
+        self.assertEqual(initial["supplementalExpiresAt"]["tensorUtil"], now + 5)
+        with patch("gpupeek.multicluster.time.time", return_value=now + 10):
+            overview = view.overview()
+            self.assertEqual(overview["totals"]["utilPct"], 75)
+            for row in (overview["rows"][0], view.detail(0)[1]["fleet"]):
+                self.assertIsNone(row["xidGpus"])
+                self.assertEqual((row["deviceCount"], row["xidCount"]), (1, 0))
+                self.assertEqual(list(row["performance"]), ["smClockHz"])
+                self.assertEqual(row["telemetryExpiresAt"], now + 90)
+        self.assertEqual(view.overview()["rows"][0]["xidGpus"], 1)
+
     def test_failed_record_does_not_discard_live_data(self):
         folder = Path(self.enter(TemporaryDirectory()))
-        with patch.object(history, "record", side_effect=sqlite3.OperationalError("private")):
+        with (
+            patch.object(history, "record", side_effect=sqlite3.OperationalError("private")),
+            contextlib.redirect_stderr(io.StringIO()) as log,
+        ):
             view, _ = self.start(history=folder)
+        self.assertIn("Reading for 'a' not saved", log.getvalue())
+        self.assertIn("private", log.getvalue())
         row = view.overview()["rows"][0]
         self.assertTrue(row["unsaved"])
         self.assertEqual(row["gpuCount"], 4)
         self.assertEqual(row["state"], "fresh")
         self.assertNotIn("private", json.dumps(row))
+        self.assertNotIn("private", json.dumps(view.detail(0)))
 
     def test_failed_or_stale_context_excluded_and_error_sanitized(self):
         def offline(opts):

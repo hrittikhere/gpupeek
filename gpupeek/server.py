@@ -208,7 +208,7 @@ class ConcurrentReads:
 
 
 def create_server(
-    port, fetch, timeline=None, charts=None, access_key=None, *, listen="127.0.0.1", fleet=None
+    port, fetch, timeline=None, charts=None, listen="127.0.0.1", *, access_key=None, fleet=None
 ):
     """Serve the dashboard. With an access key, every request for data has to send it in a header."""
     cache = Cache(fetch)

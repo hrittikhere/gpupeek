@@ -3,6 +3,7 @@
 import contextlib
 import copy
 import hashlib
+import sys
 import time
 
 from . import cluster, demo, health, history
@@ -87,7 +88,11 @@ def public_summary(row, now):
         for field in ("gpuCount", "free", "allocated"):
             empty.pop(field)
         row.pop("performance", None)
+        row.pop("supplementalExpiresAt", None)
+        row.pop("deviceExpiries", None)
         row.update(empty, telemetryExpired=True)
+    else:
+        health.expire_supplemental(row, now)
     return identifiers
 
 
@@ -164,7 +169,10 @@ class Dashboard:
         if self.options.no_metrics:
             sample["metricsDisabled"] = True
         if path:
-            history.record_live(path, sample, self.options.retention_days)
+            exc = history.record_live(path, sample, self.options.retention_days)
+            if exc is not None:
+                with contextlib.suppress(OSError):
+                    print(f"Reading for {name!r} not saved to {path}. {exc}", file=sys.stderr)
         self.diagnostics[name].observe(sample)
         return sample
 

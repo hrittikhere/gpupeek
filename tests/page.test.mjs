@@ -1084,6 +1084,24 @@ test("a saved reading is labelled, never offered for copying and not polled earl
   assert.equal(live.finder.hidden, false);
 });
 
+test("a saved reading ages out independently of the refresh interval", async () => {
+  const saved = reading((data) => (data.recorded = true), -90);
+  saved.headers = { "X-GPUpeek-Age": "90" };
+  const page = await dashboard(saved);
+  assert.equal(page.finder.hidden, false);
+  assert.equal(page.copyScheduler.disabled, false);
+  page.now += 1000;
+  page.tick();
+  assert.equal(page.finder.hidden, true);
+  assert.equal(page.copyScheduler.disabled, true);
+  page.interval.value = "300";
+  page.interval.onchange();
+  assert.equal(page.finder.hidden, true);
+  assert.equal(page.copyScheduler.disabled, true);
+  await page.copyScheduler.onclick();
+  assert.equal(page.copied, undefined);
+});
+
 function fleetRow(index, name, changed = {}) {
   const now = Date.parse(demo.time) / 1000;
   return {
@@ -1461,4 +1479,55 @@ test("fleet detail withholds expired additional metrics and restores the disclos
   assert.equal(page.devicePerformance.open, true);
   await page.refresh(snapshot(16, {}));
   assert.equal(page.devicePerformance, undefined);
+});
+
+test("cached health metrics expire separately from one another and from utilization", async () => {
+  const now = Date.parse(demo.time) / 1000;
+  const row = fleetRow(0, "Training", {
+    ageSeconds: 0, utilPct: 25, utilCount: 3, xidGpus: 1, xidCount: 3,
+    eccDbeTotal: 2, eccDbeCount: 1, powerThrottleSeconds: 12, powerThrottleCount: 1,
+    performance: { tensorUtil: { count: 1, value: 0.75 }, dramUtil: { count: 2, value: 0.2 } },
+    supplementalExpiresAt: {
+      xid: now + 5, tensorUtil: now + 5, eccDbe: now + 25, powerThrottleSeconds: now + 25,
+    },
+    deviceExpiries: [now + 5],
+  });
+  const overview = await dashboardAt({ mode: "fleet" }, fleetReading([row]));
+  assert.match(overview.fleetRows.textContent, /Xid recorded/);
+  overview.now += 15000;
+  overview.tick();
+  assert.doesNotMatch(overview.fleetRows.textContent, /Xid recorded/);
+  assert.match(overview.fleetRows.textContent, /Double-bit ECC errors/);
+  overview.now += 15000;
+  overview.tick();
+  assert.doesNotMatch(overview.fleetRows.textContent, /Double-bit ECC errors|Telemetry expired/);
+  assert.match(overview.fleetTotals.textContent, /Mean GPU utilization 20\.0%/);
+
+  const single = await dashboard(reading((data) => (data.health = row)));
+  const detail = await dashboardAt({ mode: "fleetDetail", pathname: "/cluster/0/" },
+    reading((data) => (data.fleet = row)));
+  for (const [page, panel] of [[single, single.sampleHealthBody], [detail, detail.fleetHealth]]) {
+    assert.match(panel.textContent, /Mean tensor activity 75\.0%/);
+    page.now += 15000;
+    page.tick();
+    assert.doesNotMatch(panel.textContent, /Mean tensor activity|Telemetry expired/);
+    assert.match(panel.textContent, /GPUs with recorded Xid — 0 \/ 4 GPUs/);
+    assert.match(panel.textContent, /Power throttling 12 s 1 \/ 4 GPUs/);
+    assert.match(panel.textContent, /Devices reporting 3 3 \/ 4 GPUs/);
+    page.now += 15000;
+    page.tick();
+    assert.match(panel.textContent, /Power throttling — 0 \/ 4 GPUs/);
+    assert.match(panel.textContent, /Devices reporting 3 3 \/ 4 GPUs/);
+    assert.match(panel.textContent, /Mean DRAM activity 20\.0%/);
+    assert.match(panel.textContent, /Mean utilization 25\.0%/);
+    assert.equal(page.asked.length, 1);
+  }
+  const saved = await dashboard(reading((data) => {
+    data.recorded = true;
+    data.health = row;
+  }));
+  saved.now += 30000;
+  saved.tick();
+  assert.match(saved.sampleHealthBody.textContent, /Mean tensor activity 75\.0%/);
+  assert.match(saved.sampleHealthBody.textContent, /Devices reporting 4 4 \/ 4 GPUs/);
 });

@@ -458,7 +458,7 @@ GPUpeek reads the following subset of [NVIDIA DCGM Exporter metrics](https://git
 | `BOARD_POWER_WATTS` | `watts` in W | `power_w` | Direct reading of board power |
 | `NVLINK_THROUGHPUT_BYTES_PER_SECOND` | `nvlink` in bytes/s | `nvlink_gb_s` | Throughput across all lanes ÷ 10⁹ |
 
-**Collection health** shows how many devices supplied each metric, verified placement, peak temperature, and watts per active GPU. The latter uses only devices with positive utilization and a valid power measurement in the same reading. The summary is in `health` on complete single-context responses and in each fleet row. An expired explicit source timestamp withholds the context’s telemetry summary until the next sample. Scheduler counts remain available.
+**Collection health** shows how many devices supplied each metric, verified placement, peak temperature, and watts per active GPU. The latter uses only devices with positive utilization and a valid power measurement in the same reading. The summary is in `health` on complete single-context responses and in each fleet row. When an explicit timestamp on a core metric expires, the live dashboard withholds the context’s telemetry summary until the next sample. Scheduler counts remain available.
 
 Optional fields depend on the exporter counter selection. [NVIDIA’s metric reference](https://docs.nvidia.com/datacenter/dcgm/latest/reference/dcgm-exporter-metrics.html)
 
@@ -468,7 +468,7 @@ Optional fields depend on the exporter counter selection. [NVIDIA’s metric ref
 | `ECC_SBE_VOL_TOTAL`, `ECC_DBE_VOL_TOTAL` | `eccSbe`, `eccDbe` | Sums of reported volatile single-bit and double-bit error counters |
 | `GPU_POWER_THROTTLE_SECONDS_TOTAL`, `GPU_THERMAL_THROTTLE_SECONDS_TOTAL` | `powerThrottleSeconds`, `thermalThrottleSeconds` | Cumulative durations across measured devices. Legacy `POWER_VIOLATION` and `THERMAL_VIOLATION` values are converted from nanoseconds. |
 
-Read cumulative counters as snapshots. To estimate a rate, first match devices and handle counter resets. Missing fields are unavailable. Optional health timestamps are validated separately on receipt and follow the cached snapshot’s lifetime.
+Read cumulative counters as snapshots. To estimate a rate, first match devices and handle counter resets. Missing fields are unavailable. Each optional health or performance metric with an explicit timestamp expires independently. The live dashboard hides that metric when its oldest contributor reaches 90 seconds. Other fresh metrics remain visible. Saved samples retain the values recorded at collection time.
 
 **Reading the numbers.** VRAM occupancy and GPU utilization measure different things. GPU 0 in the [compact view](#compare-per-gpu-dcgm-metrics) holds 119.0 GiB out of 277.5 GiB, or **42.9% of capacity**. Its utilization ratio of 0.12 displays as **12%**. The exporter already supplies an NVLink rate, so 14,200,000,000 bytes/s displays as **14.2 GB/s**. The dashboard rounds for display. Reports use the underlying readings.
 
@@ -499,6 +499,9 @@ Open **Collection health → Additional device metrics** to see fields supplied 
 | `health.provisionalGpus` | Whole GPUs whose device readings were withheld during pod startup to avoid misattribution. A successful exporter request can still leave this gap. |
 | `nodes[].readAt` | Unix seconds when GPUpeek received a successful exporter result |
 | `devices[].sampleAt` | Earliest explicit timestamp among core readings for that device, converted from Prometheus text milliseconds to Unix seconds. Omitted if the exporter supplies none. |
+| `devices[].supplementalExpiresAt`, `health.supplementalExpiresAt` | Optional map from health and performance field names to expiry times in Unix seconds. The summary uses the earliest deadline for each field. Fleet rows use the same format. |
+| `health.deviceExpiries` | Optional list of Unix times when individual GPUs lose their last reporting metric. Each elapsed entry reduces device coverage by one. Also available in fleet rows. |
+| `devices[].unconfirmedMapping` | The GPU index or pod assignment is supported only by health or performance counters. These measurements count toward coverage but cannot verify placement or free capacity. |
 | `devices[].uuid`, `podUid` | GPU identifier and optional exporter pod UID. Conflicts prevent verified placement. |
 | `standalone` | True for direct mode. Node scheduling fields and waiting demand are null. Activity appears in `devices[].state`. |
 | `diagnostics.groups[]` | Pod and node, lowest device index, peer median and gap in percentage points, candidate status, qualifying observation count and persistent flag |
@@ -551,7 +554,7 @@ Browse a history file later, or on another computer. This needs no `kubectl`, lo
 python3 -m gpupeek --open usage.sqlite
 ```
 
-The dashboard shows the last saved reading with its original time, and the history windows end there. For an old reading the job finder is hidden and free nodes cannot be copied. If another GPUpeek is still recording to the file, the page follows it. `--open` uses a read-only connection, so it never changes, migrates or prunes the file. It picks the most recent context and lists any others. Choose one with `--context NAME`. Add `--once` to print the last reading as JSON.
+The dashboard shows the last saved reading with its original time, and the history windows end there. When that reading is over 90 seconds old, the job finder is hidden and free nodes cannot be copied, regardless of the browser refresh interval. If another GPUpeek is still recording to the file, the page follows it. `--open` uses a read-only connection, so it never changes, migrates or prunes the file. It picks the most recent context and lists any others. Choose one with `--context NAME`. Add `--once` to print the last reading as JSON.
 
 Under **Usage history**, select **CSV** next to the readings, GPU-hours or reservations to download every row in the selected window. Text that a spreadsheet would run as a formula gets a leading apostrophe.
 

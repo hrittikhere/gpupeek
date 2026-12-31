@@ -42,6 +42,11 @@ class Local(unittest.TestCase):
         self.addCleanup(httpd.server_close)
         self.assertEqual(httpd.server_port, httpd.server_address[1])
 
+    def test_create_server_accepts_a_positional_listen_address(self):
+        with patch.object(server, "Server") as httpd:
+            server.create_server(8794, list, None, None, "0.0.0.0")
+        self.assertEqual(httpd.call_args.args[0], ("0.0.0.0", 8794))
+
     def test_burst_of_readers_shares_one_collection(self):
         fetch = Mock(return_value=[{"nodes": []}])
         get = self.serve(fetch)

@@ -11,6 +11,7 @@ function harness(fleetDetail = false) {
   const elements = new Map();
   const requests = [];
   const saved = [];
+  const filenames = [];
   let buttons = [];
 
   function element(id) {
@@ -72,7 +73,11 @@ function harness(fleetDetail = false) {
     document: {
       documentElement: { dataset: { fleetDetail: String(fleetDetail) } },
       getElementById: get,
-      createElement: () => ({ click() {} }),
+      createElement: () => ({
+        click() {
+          filenames.push(this.download);
+        },
+      }),
     },
     $: get,
     Blob: class {
@@ -104,6 +109,7 @@ function harness(fleetDetail = false) {
     get,
     requests,
     saved,
+    filenames,
     range: (value) => buttons.find((b) => Number(b.dataset.window) === value),
     render: (...args) => window.renderHistory(...args),
     toggle: (open) => {
@@ -393,6 +399,26 @@ test("CSV downloads hold every row and no spreadsheet formulas", async () => {
     "1970-01-01T00:14:00.000Z,840,2,4,10,4",
     "1970-01-01T00:15:00.000Z,900,2,4,,0",
   ]);
+});
+
+test("CSV filenames use the displayed range while a new range is loading", async () => {
+  const page = harness();
+  const pending = page.open();
+  page.requests[0].respond(report({ series: [sample(900, 15)] }));
+  await pending;
+  page.get("readingsCsv").onclick();
+
+  page.range(60).onclick();
+  page.get("readingsCsv").onclick();
+  assert.equal(page.saved[1], page.saved[0]);
+  assert.equal(page.filenames[1], page.filenames[0]);
+  assert.match(page.filenames[1], /-15m-/);
+
+  page.requests[1].respond(report({ series: [sample(900, 60)] }));
+  await new Promise(setImmediate);
+  page.get("readingsCsv").onclick();
+  assert.notEqual(page.saved[2], page.saved[1]);
+  assert.match(page.filenames[2], /-60m-/);
 });
 
 test("a finished recording says when it ended", async () => {

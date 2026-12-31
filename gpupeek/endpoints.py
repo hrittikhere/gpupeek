@@ -100,14 +100,15 @@ def row(name, devices=(), note="", read_at=None, pending=False):
     visible = []
     for device in devices:
         d = dict(device)
-        if d.get("stale") or d.get("conflict") or d.get("mig"):
-            d.update(state="unknown", pod="")
-            for key in ("container", "podUid"):
-                d.pop(key, None)
-        elif "util" in d:
+        ambiguous = d.get("stale") or d.get("conflict") or d.get("mig")
+        if not ambiguous and "util" in d:
             d["state"] = "active" if d["util"] > 0 else "quiet"
         else:
             d["state"] = "unknown"
+        if ambiguous or d.get("unconfirmedMapping"):
+            d["pod"] = ""
+            for key in ("container", "podUid"):
+                d.pop(key, None)
         d["idle"] = False
         visible.append(d)
     if any(d.get("stale") for d in devices):

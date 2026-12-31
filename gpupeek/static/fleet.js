@@ -257,7 +257,8 @@
         const telemetryExpired = row.telemetryExpired || expiresBy(row, report.now + elapsed);
         if (telemetryExpired && !row.telemetryExpired && !stale && stateOf(row) === "fresh")
           metricsExpired = true;
-        return [{ ...row, ageSeconds: age, sampledAt, stale: row.stale || stale, telemetryExpired }];
+        const current = expireSupplemental(row, report.now + elapsed);
+        return [{ ...current, ageSeconds: age, sampledAt, stale: row.stale || stale, telemetryExpired }];
       });
       // Once a cached row expires, its server-calculated sums are no longer current.
       const current = rows.filter((row) => stateOf(row) === "fresh");
@@ -478,13 +479,46 @@
   function expiresBy(row, now) {
     return Number.isFinite(row.telemetryExpiresAt) && now >= row.telemetryExpiresAt;
   }
+  const supplementalFields = {
+    xid: ["xidCount", "xidGpus"],
+    eccSbe: ["eccSbeCount", "eccSbeTotal"],
+    eccDbe: ["eccDbeCount", "eccDbeTotal"],
+    powerThrottleSeconds: ["powerThrottleCount", "powerThrottleSeconds"],
+    thermalThrottleSeconds: ["thermalThrottleCount", "thermalThrottleSeconds"],
+  };
+  // Always start from the last response. Repeated redraws must not reduce
+  // coverage twice or change a saved reading.
+  function expireSupplemental(row, now, track = false) {
+    if (!row.supplementalExpiresAt) return row;
+    function expired(end) {
+      if (!Number.isFinite(end)) return false;
+      if (end <= now) return true;
+      if (track) sampleDeadline = Math.min(sampleDeadline, end * 1000 + clockOffset);
+      return false;
+    }
+    const current = { ...row };
+    for (const [field, end] of Object.entries(row.supplementalExpiresAt)) {
+      if (!expired(end)) continue;
+      if (Object.hasOwn(supplementalFields, field)) {
+        const [count, value] = supplementalFields[field];
+        current[count] = 0;
+        current[value] = null;
+      } else if (row.performance && Object.hasOwn(row.performance, field)) {
+        if (current.performance === row.performance) current.performance = { ...row.performance };
+        delete current.performance[field];
+      }
+    }
+    if (row.deviceExpiries)
+      current.deviceCount = Math.max(0, row.deviceCount - row.deviceExpiries.filter(expired).length);
+    return current;
+  }
   function timedHealth(row) {
     const now = Date.now() - clockOffset;
     if (row.telemetryExpired || expiresBy(row, now / 1000))
       return { ...row, telemetryExpired: true };
     if (Number.isFinite(row.telemetryExpiresAt))
       sampleDeadline = Math.min(sampleDeadline, row.telemetryExpiresAt * 1000 + clockOffset);
-    return row;
+    return expireSupplemental(row, now / 1000, true);
   }
   function telemetryTiming(row) {
     return [
