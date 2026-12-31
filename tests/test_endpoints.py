@@ -94,6 +94,12 @@ class Standalone(unittest.TestCase):
         self.assertTrue(all(n["pending"] for n in first["nodes"]))
         self.assertTrue(final["standalone"])
         self.assertNotIn("partial", final)
+        self.assertNotIn("collection", first)
+        stats = final["collection"]["exporters"]
+        self.assertEqual(stats["targets"], 2)
+        self.assertEqual(stats["withDevices"], 1)
+        self.assertEqual(stats["failed"], 1)
+        self.assertEqual(stats["skipped"] + stats["expired"], 0)
         self.assertEqual(final["cluster"], endpoints.validate(options.endpoints))
         self.assertNotIn(url, json.dumps(final))
         self.assertNotIn("do not display", json.dumps(final))

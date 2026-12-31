@@ -12,7 +12,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import cluster, demo, endpoints, history
+from . import cluster, demo, endpoints, health, history
 from .diagnostics import Diagnostics
 from .identity import DEFAULT_KEYS, AuditFiles
 from .server import create_server
@@ -44,9 +44,7 @@ def log_in(context, timeout):
 def chart_data(path, context, minutes, now, dcgm_only=False, readonly=False):
     columns = history.DCGM_KEYS if dcgm_only else history.CHART_KEYS
     if path:
-        rows = history.chart_rows(
-            path, context, minutes, now, columns=columns, readonly=readonly
-        )
+        rows = history.chart_rows(path, context, minutes, now, columns=columns, readonly=readonly)
     elif context == demo.CLUSTER:
         series = history.summarize(demo.timeline(minutes, now), minutes, now)["series"]
         rows = [tuple(row[k] for k in columns) for row in series]
@@ -93,7 +91,48 @@ def run():
         action="store_true",
         help="Watch nodes and pods between refreshes, falling back to lists",
     )
+    parser.add_argument(
+        "--background-watch",
+        action="store_true",
+        help="Watch nodes and pods, renewing valid streams ahead of expiry for active samplers",
+    )
+    parser.add_argument(
+        "--sample-seconds",
+        type=int,
+        metavar="N",
+        help="Collect every 15 to 60 seconds with live --fleet or --history (default 60)",
+    )
     source.add_argument("--demo", action="store_true", help="Use fictional data without kubectl")
+    source.add_argument(
+        "--fleet",
+        nargs="+",
+        action="extend",
+        metavar="CONTEXT",
+        help="Monitor named Kubernetes contexts together (space-separated or repeatable)",
+    )
+    source.add_argument(
+        "--demo-fleet", action="store_true", help="Explore a fictional fleet without kubectl"
+    )
+    parser.add_argument("--fleet-pools", type=int, help="Independent exporter pools (default 2)")
+    parser.add_argument(
+        "--fleet-workers", type=int, help="Concurrent contexts per pool (default 4)"
+    )
+    parser.add_argument(
+        "--ephemeral-proxies",
+        action="store_true",
+        help="In fleet mode, close each Kubernetes proxy after its exporter round",
+    )
+    parser.add_argument(
+        "--disjoint",
+        action="store_true",
+        help="Enable fleet totals only if you know the contexts use distinct hardware",
+    )
+    parser.add_argument(
+        "--scrape-budget",
+        type=int,
+        metavar="SECONDS",
+        help="Set an explicit Kubernetes exporter round budget, 1–30 seconds",
+    )
     parser.add_argument(
         "--context",
         help="Kubernetes context (default: current context at startup), or a saved one for --open",
@@ -162,7 +201,7 @@ def run():
         "--history",
         type=Path,
         metavar="DB",
-        help="Save readings to SQLite and sample every minute while serving",
+        help="Save readings to SQLite (a directory for --fleet, a file otherwise)",
     )
     parser.add_argument(
         "--retention-days",
@@ -171,6 +210,67 @@ def run():
         help="Prune older samples for this context on each write (default: keep all)",
     )
     options = parser.parse_args()
+    fleet_mode = bool(options.fleet or options.demo_fleet)
+    if options.sample_seconds is not None or options.background_watch:
+        if (
+            options.once
+            or options.demo
+            or options.demo_fleet
+            or options.open
+            or options.report
+            or not (options.fleet or options.history)
+        ):
+            parser.error(
+                "Use --sample-seconds or --background-watch with live --fleet or --history."
+            )
+    if options.sample_seconds is None:
+        options.sample_seconds = 60
+    if not 15 <= options.sample_seconds <= 60:
+        parser.error("--sample-seconds requires a value from 15 to 60.")
+    if options.background_watch:
+        options.watch = True
+    if options.ephemeral_proxies and (not options.fleet or options.no_metrics):
+        parser.error("--ephemeral-proxies requires --fleet with Kubernetes telemetry.")
+    if options.scrape_budget is not None and (
+        not 1 <= options.scrape_budget <= 30
+        or options.demo
+        or options.demo_fleet
+        or options.endpoints
+        or options.report
+        or options.open
+        or options.no_metrics
+    ):
+        parser.error("--scrape-budget requires Kubernetes telemetry and a value from 1 to 30.")
+    if not fleet_mode and (
+        options.fleet_pools is not None or options.fleet_workers is not None or options.disjoint
+    ):
+        parser.error("--fleet-pools, --fleet-workers and --disjoint require --fleet.")
+    if fleet_mode:
+        if options.context or options.audit_log:
+            parser.error(
+                "Use --fleet without --context or --audit-log. Audit files are context-specific."
+            )
+        if options.demo_fleet and (
+            options.history
+            or options.watch
+            or options.no_metrics
+            or options.exporter_namespace
+            or options.exporter_port
+            or options.tolerate
+            or options.user_keys
+        ):
+            parser.error("--demo-fleet uses only its fictional inventory and history.")
+        if options.fleet and (
+            len(set(options.fleet)) != len(options.fleet)
+            or not all(n.strip() for n in options.fleet)
+        ):
+            parser.error("Supply unique, nonempty Kubernetes context names.")
+        if options.fleet_pools is None:
+            options.fleet_pools = 2
+        if options.fleet_workers is None:
+            options.fleet_workers = 4
+        if not 1 <= options.fleet_pools <= 16 or not 1 <= options.fleet_workers <= 32:
+            parser.error("Use 1–16 fleet pools and 1–32 workers per pool.")
     if options.retention_days is not None and (not options.history or options.retention_days < 1):
         parser.error("--retention-days needs --history and a positive number of days.")
     if options.context and (options.demo or options.endpoints or options.report):
@@ -207,6 +307,27 @@ def run():
         except ValueError as exc:
             parser.error(str(exc))
     options.exporter_port = options.exporter_port or 9400
+    if fleet_mode:
+        from .multicluster import Dashboard
+
+        if options.history:
+            try:
+                options.history.mkdir(exist_ok=True, mode=0o700)
+            except OSError:
+                parser.error("--history must be a writable directory for --fleet.")
+            if history.exposed(options.history):
+                print("Other accounts have access to the fleet history directory.", file=sys.stderr)
+        options.user_keys = options.user_keys or DEFAULT_KEYS
+        dashboard = Dashboard(options)
+        if options.once:
+            with dashboard:
+                dashboard.sampler.wait_initial()
+                overview = dashboard.overview()
+            print(json.dumps(overview, allow_nan=False))
+            if any(row["state"] != "fresh" or row.get("unsaved") for row in overview["rows"]):
+                sys.exit(1)
+            return
+        return serve(parser, options, None, fleet=dashboard)
     if options.report:
         try:
             print(json.dumps(history.report(options.report), indent=2))
@@ -250,32 +371,44 @@ def run():
 
     if options.audit_log:
         options.audit_log = AuditFiles(options.audit_log)
-    options.inventory = Inventory(options) if options.watch else None
+    options.inventory = (
+        Inventory(options, background=options.background_watch) if options.watch else None
+    )
     direct = options.demo or options.endpoints or options.open
     options.gateways = None if options.once or direct else cluster.Gateways()
     diagnostics = Diagnostics()
     if options.demo:
         demo.seed_diagnostics(diagnostics)
 
+    def annotate(reading):
+        diagnostics.observe(reading)
+        if not reading.get("partial"):
+            reading["health"] = dict(
+                health.summarize(reading),
+                collection=reading.get("collection"),
+                metricsDisabled=reading.get("metricsDisabled", False),
+            )
+            if options.history and not options.once:
+                reading["health"]["interval"] = options.sample_seconds
+        return reading
+
     def readings():
         """Yield readings that get more complete. Only the last one is worth keeping."""
         if options.open:
             reading = history.latest(options.open, options.context)
             reading.update(recorded=True, historyEnabled=True)
-            diagnostics.observe(reading)
-            yield reading
+            yield annotate(reading)
             return
         for reading in [demo.example()] if options.demo else cluster.collect(options):
             reading["historyEnabled"] = bool(options.history or options.demo)
+            if options.no_metrics:
+                reading["metricsDisabled"] = True
             if options.history and not reading.get("partial"):
-                try:
-                    history.record(options.history, reading, options.retention_days)
-                except (OSError, sqlite3.Error) as exc:
-                    reading["unsaved"] = True
+                exc = history.record_live(options.history, reading, options.retention_days)
+                if exc is not None:
                     with contextlib.suppress(OSError):  # The log can be on the same full disk.
                         print(f"Reading not saved to {options.history}. {exc}", file=sys.stderr)
-            diagnostics.observe(reading)
-            yield reading
+            yield annotate(reading)
 
     if options.once:
         try:
@@ -314,10 +447,14 @@ def run():
         context = demo.CLUSTER if options.demo else options.context
         return chart_data(options.history, context, minutes, int(time.time()), dcgm_only)
 
+    serve(parser, options, readings, timeline, charts)
+
+
+def serve(parser, options, readings, timeline=None, charts=None, fleet=None):
     key = secrets.token_urlsafe(32) if options.private else None
     try:
         server = create_server(
-            options.port, readings, timeline, charts, key, listen=options.listen
+            options.port, readings, timeline, charts, key, listen=options.listen, fleet=fleet
         )
     except OSError:
         parser.error(f"Cannot bind {options.listen}:{options.port}. Try another --port.")
@@ -325,10 +462,15 @@ def run():
     if key:
         url += "#key=" + key  # Browsers keep a fragment to themselves.
     print(f"GPUpeek at {url}   Press Ctrl-C to stop.", flush=True)
-    unused = contextlib.nullcontext()
-    with server, options.inventory or unused, options.gateways or unused:
-        if options.history:
-            server.start_sampler()
+    with server, contextlib.ExitStack() as stack:
+        if fleet is not None:
+            stack.enter_context(fleet)
+        else:
+            for resource in (options.inventory, options.gateways):
+                if resource:
+                    stack.enter_context(resource)
+            if options.history:
+                server.start_sampler(interval=options.sample_seconds)
         if key:
             # Other users can see the arguments of a browser command, and so the key.
             print("Open this address yourself. The key in it gives access to the data.", flush=True)

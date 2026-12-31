@@ -12,6 +12,18 @@ from gpupeek import server
 
 
 class Coordination(unittest.TestCase):
+    def test_readers_do_not_accelerate_a_high_frequency_sampler(self):
+        fetch = Mock(return_value=[{"nodes": []}])
+        cache = server.Cache(fetch)
+        cache.sampling = 30
+        with patch.object(server.time, "time", return_value=1000) as clock:
+            for offset in range(0, 120, 5):
+                clock.return_value = 1000 + offset
+                cache.read(0, 15)
+                cache.read(0, 60)
+                cache.read(interval=30)
+            self.assertEqual(fetch.call_count, 4)
+
     def test_once_per_minute_with_five_staggered_tabs(self):
         fetch = Mock(return_value=[{"nodes": []}])
         cache = server.Cache(fetch)

@@ -1,0 +1,221 @@
+{
+  "python": "3.14.7",
+  "platform": "Darwin",
+  "backlog": 5,
+  "minutes": 1440,
+  "runs": [
+    {
+      "gpus": 44,
+      "nodes": 11,
+      "samples": 1441,
+      "db_bytes": 3002368,
+      "snapshot_loads": 1,
+      "reads": [
+        {
+          "route": "/status?seen=0",
+          "clients": 1,
+          "rounds": 21,
+          "verified": 21,
+          "errors": {},
+          "encoding": "gzip",
+          "body_bytes": 1525,
+          "decoded_bytes": 13016,
+          "backend_calls": 0,
+          "median_ms": 0.231,
+          "p95_ms": 0.298,
+          "max_ms": 0.394
+        },
+        {
+          "route": "/status?seen=0",
+          "clients": 16,
+          "rounds": 5,
+          "verified": 62,
+          "errors": {
+            "ConnectionResetError": 13,
+            "BrokenPipeError": 4,
+            "OSError": 1
+          },
+          "encoding": "gzip",
+          "body_bytes": 1525,
+          "decoded_bytes": 13016,
+          "backend_calls": 0,
+          "median_ms": 2.378,
+          "p95_ms": 33.106,
+          "max_ms": 33.339
+        },
+        {
+          "route": "/charts?minutes=1440&metrics=dcgm",
+          "clients": 1,
+          "rounds": 21,
+          "verified": 21,
+          "errors": {},
+          "encoding": "gzip",
+          "body_bytes": 12444,
+          "decoded_bytes": 51580,
+          "backend_calls": 21,
+          "coalesced_requests": 0,
+          "median_ms": 1.788,
+          "p95_ms": 2.488,
+          "max_ms": 2.576
+        },
+        {
+          "route": "/charts?minutes=1440&metrics=dcgm",
+          "clients": 16,
+          "rounds": 5,
+          "verified": 60,
+          "errors": {
+            "ConnectionResetError": 16,
+            "OSError": 3,
+            "BrokenPipeError": 1
+          },
+          "encoding": "gzip",
+          "body_bytes": 12444,
+          "decoded_bytes": 51580,
+          "backend_calls": 10,
+          "median_ms": 3.496,
+          "p95_ms": 34.662,
+          "max_ms": 34.817
+        },
+        {
+          "route": "/history?minutes=1440",
+          "clients": 1,
+          "rounds": 21,
+          "verified": 21,
+          "errors": {},
+          "encoding": "gzip",
+          "body_bytes": 16840,
+          "decoded_bytes": 231026,
+          "backend_calls": 21,
+          "coalesced_requests": 0,
+          "median_ms": 3.813,
+          "p95_ms": 4.651,
+          "max_ms": 5.122
+        },
+        {
+          "route": "/history?minutes=1440",
+          "clients": 16,
+          "rounds": 5,
+          "verified": 57,
+          "errors": {
+            "OSError": 5,
+            "ConnectionResetError": 17,
+            "BrokenPipeError": 1
+          },
+          "encoding": "gzip",
+          "body_bytes": 16840,
+          "decoded_bytes": 231026,
+          "backend_calls": 10,
+          "median_ms": 6.015,
+          "p95_ms": 38.104,
+          "max_ms": 38.373
+        }
+      ]
+    },
+    {
+      "gpus": 90,
+      "nodes": 23,
+      "samples": 1441,
+      "db_bytes": 7581696,
+      "snapshot_loads": 1,
+      "reads": [
+        {
+          "route": "/status?seen=0",
+          "clients": 1,
+          "rounds": 21,
+          "verified": 21,
+          "errors": {},
+          "encoding": "gzip",
+          "body_bytes": 2649,
+          "decoded_bytes": 26770,
+          "backend_calls": 0,
+          "median_ms": 0.236,
+          "p95_ms": 0.316,
+          "max_ms": 0.37
+        },
+        {
+          "route": "/status?seen=0",
+          "clients": 16,
+          "rounds": 5,
+          "verified": 64,
+          "errors": {
+            "OSError": 5,
+            "ConnectionResetError": 11
+          },
+          "encoding": "gzip",
+          "body_bytes": 2649,
+          "decoded_bytes": 26770,
+          "backend_calls": 0,
+          "median_ms": 1.801,
+          "p95_ms": 43.753,
+          "max_ms": 44.255
+        },
+        {
+          "route": "/charts?minutes=1440&metrics=dcgm",
+          "clients": 1,
+          "rounds": 21,
+          "verified": 21,
+          "errors": {},
+          "encoding": "gzip",
+          "body_bytes": 12369,
+          "decoded_bytes": 53265,
+          "backend_calls": 21,
+          "coalesced_requests": 0,
+          "median_ms": 1.782,
+          "p95_ms": 2.316,
+          "max_ms": 2.696
+        },
+        {
+          "route": "/charts?minutes=1440&metrics=dcgm",
+          "clients": 16,
+          "rounds": 5,
+          "verified": 63,
+          "errors": {
+            "OSError": 5,
+            "ConnectionResetError": 11,
+            "BrokenPipeError": 1
+          },
+          "encoding": "gzip",
+          "body_bytes": 12369,
+          "decoded_bytes": 53265,
+          "backend_calls": 10,
+          "median_ms": 3.797,
+          "p95_ms": 34.541,
+          "max_ms": 34.851
+        },
+        {
+          "route": "/history?minutes=1440",
+          "clients": 1,
+          "rounds": 21,
+          "verified": 21,
+          "errors": {},
+          "encoding": "gzip",
+          "body_bytes": 16696,
+          "decoded_bytes": 235052,
+          "backend_calls": 21,
+          "coalesced_requests": 0,
+          "median_ms": 4.303,
+          "p95_ms": 5.442,
+          "max_ms": 5.91
+        },
+        {
+          "route": "/history?minutes=1440",
+          "clients": 16,
+          "rounds": 5,
+          "verified": 58,
+          "errors": {
+            "ConnectionResetError": 16,
+            "BrokenPipeError": 4,
+            "OSError": 2
+          },
+          "encoding": "gzip",
+          "body_bytes": 16696,
+          "decoded_bytes": 235052,
+          "backend_calls": 10,
+          "median_ms": 7.002,
+          "p95_ms": 37.387,
+          "max_ms": 37.485
+        }
+      ]
+    }
+  ]
+}

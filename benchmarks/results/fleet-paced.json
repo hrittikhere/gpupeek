@@ -1,0 +1,66 @@
+{
+  "python": "3.14.7",
+  "workers": 32,
+  "paced": [
+    {
+      "contexts": 90,
+      "cycles": 3,
+      "time_scale": 20,
+      "modeled_mean_service_s": 10.5,
+      "complete_rounds": 2,
+      "empty_rounds": 266,
+      "devices": 132,
+      "expected": 11880,
+      "never_started": 0,
+      "p95_from_due_ms": 760.3
+    },
+    {
+      "contexts": 90,
+      "cycles": 3,
+      "time_scale": 20,
+      "modeled_mean_service_s": 2.1,
+      "complete_rounds": 152,
+      "empty_rounds": 1,
+      "devices": 8440,
+      "expected": 11880,
+      "never_started": 0,
+      "p95_from_due_ms": 756.3
+    },
+    {
+      "contexts": 90,
+      "cycles": 3,
+      "time_scale": 20,
+      "modeled_mean_service_s": 1.05,
+      "complete_rounds": 270,
+      "empty_rounds": 0,
+      "devices": 11880,
+      "expected": 11880,
+      "never_started": 0,
+      "p95_from_due_ms": 75.61
+    },
+    {
+      "contexts": 45,
+      "cycles": 3,
+      "time_scale": 20,
+      "modeled_mean_service_s": 2.1,
+      "complete_rounds": 135,
+      "empty_rounds": 0,
+      "devices": 5940,
+      "expected": 5940,
+      "never_started": 0,
+      "p95_from_due_ms": 140.81
+    },
+    {
+      "contexts": 13,
+      "cycles": 3,
+      "time_scale": 20,
+      "modeled_mean_service_s": 10.5,
+      "complete_rounds": 39,
+      "empty_rounds": 0,
+      "devices": 1716,
+      "expected": 1716,
+      "never_started": 0,
+      "p95_from_due_ms": 660.97
+    }
+  ]
+}

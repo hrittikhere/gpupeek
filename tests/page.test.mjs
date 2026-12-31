@@ -42,7 +42,7 @@ const cells = (row) =>
   [...row.matchAll(/<td.*?<\/td>/g)].map(([cell]) => text(cell));
 
 /** Enough of an element for app.js. A focused row loses the focus when it is replaced. */
-function element(page) {
+function element(page, id) {
   let html = "",
     controls;
   const lose = (old) => {
@@ -50,9 +50,10 @@ function element(page) {
       page.focused = undefined;
   };
   return {
-    value: "60",
-    setAttribute() {},
-    removeAttribute() {},
+    value: id === "fleetSearch" ? "" : id === "fleetFilter" ? "all" : "60",
+    attrs: new Map(),
+    setAttribute(name, value) { this.attrs.set(name, value); },
+    removeAttribute(name) { this.attrs.delete(name); },
     get innerHTML() {
       return html;
     },
@@ -61,6 +62,19 @@ function element(page) {
       html = next;
       if (next.includes("aria-controls="))
         controls = [element(page), element(page), element(page)];
+      if (id === "fleetOverview")
+        for (const [, child] of next.matchAll(/\bid="(\w+)"/g))
+          page[child] = element(page, child);
+      if (id === "sampleHealthBody" || id === "fleetHealth") {
+        delete page.devicePerformance;
+        delete page.devicePerformanceSummary;
+        if (next.includes('id="devicePerformance"')) {
+          page.devicePerformance = { open: false };
+          page.devicePerformanceSummary = {
+            focus: () => (page.activeElement = page.devicePerformanceSummary),
+          };
+        }
+      }
       this.textContent = text(next);
     },
     get children() {
@@ -85,7 +99,9 @@ function element(page) {
 async function dashboard(...replies) {
   return dashboardAt("", ...replies);
 }
-async function dashboardAt(hash, ...replies) {
+async function dashboardAt(address, ...replies) {
+  const { hash = "", pathname = "/", mode } =
+    typeof address === "string" ? { hash: address } : address;
   const page = {
     asked: [],
     headers: [],
@@ -94,7 +110,8 @@ async function dashboardAt(hash, ...replies) {
   };
   // Only ids present in index.html resolve, so a renamed id fails here as in a browser.
   for (const [, id] of asset("index.html").matchAll(/\bid="(\w+)"/g))
-    page[id] = element(page);
+    page[id] = element(page, id);
+  page.interval.innerHTML = asset("index.html").match(/<select id="interval"[^>]*>([\s\S]*?)<\/select>/)[1];
   page.minGpus.value = page.nodeCount.value = "1";
   page.gpuModel.value = "";
   page.evidence.value = "verified";
@@ -123,10 +140,11 @@ async function dashboardAt(hash, ...replies) {
     );
   const document = {
     hidden: false,
+    documentElement: { dataset: mode ? { [mode]: "true" } : {} },
     addEventListener: (_, listener) => (page.visibility = listener),
     getElementById: (id) => page[id] ?? null,
     get activeElement() {
-      return { dataset: { node: page.focused } };
+      return page.activeElement ?? { dataset: { node: page.focused } };
     },
     querySelector(selector) {
       const node = selector.match(/^\[data-node="(.*)"\]$/)[1];
@@ -161,7 +179,10 @@ async function dashboardAt(hash, ...replies) {
       page.headers.push(options.headers);
       await settle(1);
       if (replies[0] === NEVER) return new Promise(() => {});
-      if (replies[0]?.status) return { ok: false, ...replies.shift() };
+      if (replies[0]?.status) {
+        const { body, ...response } = replies.shift();
+        return { ok: false, ...response, json: async () => body };
+      }
       return {
         ok: replies.length > 0,
         headers: new Map(Object.entries(replies[0]?.headers || {})),
@@ -177,7 +198,7 @@ async function dashboardAt(hash, ...replies) {
       renderHistory: (cluster) => page.historyRequests.push(cluster),
       history: { replaceState: (_, __, url) => (page.address = url) },
     },
-    location: (page.location = { hash }),
+    location: (page.location = { hash, pathname }),
     sessionStorage: {
       getItem: (name) => page.stored?.[name] ?? null,
       setItem: (name, value) => (page.stored = { [name]: value }),
@@ -185,6 +206,7 @@ async function dashboardAt(hash, ...replies) {
     addEventListener: (_, listener) => (page.hashchange = listener),
   });
   vm.runInContext(asset("diagnostics.js"), context);
+  vm.runInContext(asset("fleet.js"), context);
   vm.runInContext(asset("app.js"), context);
   await settle();
   return page;
@@ -834,8 +856,13 @@ test("focus and expanded details follow a node across page boundaries on refresh
 });
 
 test("manual and automatic requests share cache age without extending freshness", async () => {
-  const initial = reading((data) => (data.headers = { "X-GPUpeek-Age": "44" }));
+  const initial = reading((data) => {
+    data.health = { ...data.health, interval: 60 };
+    data.headers = { "X-GPUpeek-Age": "44" };
+  });
   const page = await dashboard(initial);
+  assert.equal(page.interval.value, "60");
+  assert.doesNotMatch(page.interval.innerHTML, /Follow sampler/);
   assert.equal(page.timer.wait, 16000);
   assert.equal(page.headers[0]["X-GPUpeek-Interval"], "60");
   page.now += 77000;
@@ -1008,4 +1035,364 @@ test("a saved reading is labelled, never offered for copying and not polled earl
   // Another GPUpeek is still recording to the file.
   const live = await dashboard(reading((data) => (data.recorded = true)));
   assert.equal(live.finder.hidden, false);
+});
+
+function fleetRow(index, name, changed = {}) {
+  const now = Date.parse(demo.time) / 1000;
+  return {
+    index, name, pool: 0, state: "fresh", ageSeconds: 30,
+    lastSuccessAt: now - 20, lastTelemetryAt: now - 30,
+    gpuCount: 4, free: 2, allocated: 2, deviceCount: 4, verifiedGpus: 3,
+    utilCount: 4, memoryCount: 4, powerCount: 4, durationMs: 2000,
+    ...changed,
+  };
+}
+
+function fleetReading(rows, distinct = true) {
+  const current = rows.filter((row) => row.state === "fresh");
+  return {
+    version: 1, interval: 60, now: Date.parse(demo.time) / 1000, rows,
+    totals: {
+      distinct, contexts: rows.length, fresh: current.length, reporting: current.length,
+      gpuCount: 4 * current.length, free: 2 * current.length, allocated: 2 * current.length,
+      utilPct: 20, utilCount: 4 * current.length,
+    },
+  };
+}
+
+test("fleet reads only summaries and sorts and filters by scheduler capacity and attention", async () => {
+  const dangerous = '<unsafe "name">';
+  const rows = [
+    fleetRow(0, "Training", { free: 3 }),
+    fleetRow(1, dangerous, { free: 1, utilCount: 2, xidGpus: 1, unsaved: true }),
+    fleetRow(2, "Preview", { free: 4, metricsDisabled: true, deviceCount: 0 }),
+    fleetRow(3, "Legacy", { state: "failed", error: "<example error>", failed: true }),
+  ];
+  const page = await dashboardAt({ mode: "fleet", hash: "#key=sample-key" }, fleetReading(rows, false));
+  assert.deepEqual(page.asked, ["/fleet"]);
+  assert.equal(page.headers[0]["X-GPUpeek-Key"], "sample-key");
+  assert.equal(page.address, "/");
+  assert.equal(page.fleetPoolNote.hidden, false);
+  assert.doesNotMatch(page.fleetTotals.textContent, /Free scheduler GPUs/);
+  assert.match(page.fleetRows.innerHTML, /href="\/cluster\/1\/">/);
+  assert.match(page.fleetRows.innerHTML, /&lt;unsafe &quot;name&quot;&gt;/);
+  assert.match(page.fleetRows.innerHTML, /&lt;example error&gt;/);
+  assert.match(page.fleetRows.textContent, /Last known capacity/);
+  assert.match(page.fleetRows.textContent, /Last known coverage/);
+  assert.match(page.fleetRows.textContent, /2 util · 4 VRAM · 4 power/);
+  assert.match(page.fleetRows.textContent, /Partial DCGM · Xid recorded/);
+  assert.match(page.fleetRows.textContent, /History unsaved/);
+  assert.match(page.fleetCount.textContent, /2 need attention/);
+  assert.doesNotMatch(page.fleetRows.innerHTML, /sample-key/);
+  page.fleetSortscheduler.onclick();
+  assert.equal(page.fleetHeadscheduler.attrs.get("aria-sort"), "descending");
+  assert.deepEqual([...page.fleetRows.innerHTML.matchAll(/data-index="(\d+)"/g)].map((m) => m[1]), ["2", "0", "3", "1"]);
+  page.fleetFilter.value = "attention";
+  page.fleetFilter.onchange();
+  assert.match(page.fleetCount.textContent, /2 of 4 contexts/);
+  page.fleetSearch.value = "unsafe";
+  page.fleetSearch.oninput();
+  assert.match(page.fleetCount.textContent, /1 of 4 contexts/);
+  assert.doesNotMatch(page.fleetRows.textContent, /Legacy/);
+});
+
+test("the fleet checks the cache more often only during the first staggered round", async () => {
+  const pending = { index: 0, name: "warm-up", state: "pending" };
+  const page = await dashboardAt({ mode: "fleet" }, fleetReading([pending]));
+  assert.equal(page.timer.wait, 5000);
+  await page.refresh(fleetReading([fleetRow(0, "warm-up")]));
+  assert.deepEqual(page.asked, ["/fleet", "/fleet"]);
+  assert.equal(page.timer.wait, 60000);
+});
+
+test("a cached fleet summary ages out between page refreshes", async () => {
+  const report = fleetReading([fleetRow(0, "example", { ageSeconds: 110 })]);
+  const page = await dashboardAt({ mode: "fleet" }, report);
+  assert.match(page.fleetTotals.textContent, /Free scheduler GPUs/);
+  assert.match(page.fleetRows.innerHTML, /fleetBadge fresh/);
+  page.now += 15000;
+  page.tick();
+  assert.doesNotMatch(page.fleetTotals.textContent, /Free scheduler GPUs/);
+  assert.match(page.fleetRows.innerHTML, /fleetBadge stale/);
+  assert.match(page.fleetRows.textContent, /Last known coverage/);
+  assert.equal(page.asked.length, 1);
+});
+
+test("private context details keep their route and treat failed samples as cached", async () => {
+  const detail = reading((data) => {
+    data.fleet = fleetRow(1, data.cluster, {
+      state: "failed", stale: true, failed: true, ageSeconds: 190,
+      error: "Collection timed out", missingRounds: 2, telemetryGap: true,
+      maxTempC: 69, temperatureCount: 3, xidCount: 4, xidGpus: 1,
+      collection: { inventoryMs: 11, exporters: { targets: 3, withDevices: 2,
+        failed: 0, expired: 1, skipped: 0, meanReadMs: 38, p95ReadMs: 47, maxStartDelayMs: 4 } },
+    });
+  });
+  const page = await dashboardAt({
+    mode: "fleetDetail", hash: "#key=detail-key", pathname: "/cluster/1/",
+  }, detail);
+  assert.deepEqual(page.asked, ["status?seen=0"]);
+  assert.equal(page.address, "/cluster/1/");
+  assert.equal(page.headers[0]["X-GPUpeek-Key"], "detail-key");
+  assert.equal(page.fleetNav.hidden, false);
+  assert.equal(page.finder.hidden, true);
+  assert.equal(page.copy.disabled, true);
+  assert.match(page.alert.textContent, /previous cluster snapshot/);
+  assert.match(page.sync.textContent, /Last read/);
+  assert.match(page.fleetHealth.textContent, /No telemetry for 2 rounds/);
+  assert.match(page.fleetHealth.textContent, /Peak temperature 69 °C 3 \/ 4 GPUs/);
+  assert.match(page.fleetHealth.textContent, /Kubernetes inventory 11 ms/);
+  assert.match(page.fleetHealth.textContent, /2 of 3 returned devices · 1 timed out/);
+  assert.match(page.fleetHealth.textContent, /Device health in the last sample/);
+  assert.match(page.fleetHealth.textContent, /GPUs with recorded Xid 1 4 \/ 4 GPUs/);
+});
+
+test("a context waiting for its first snapshot shows health and recovers in place", async () => {
+  const first = {
+    status: 503,
+    body: { fleet: { index: 0, name: "warm-up", state: "pending", inFlight: true } },
+  };
+  const page = await dashboardAt({ mode: "fleetDetail", pathname: "/cluster/0/" }, first);
+  assert.match(page.loading.textContent, /Waiting for a cluster snapshot/);
+  assert.match(page.fleetHealth.textContent, /Collection is running/);
+  assert.equal(page.timer.wait, 5000);
+  assert.match(page.cluster.textContent, /warm-up/);
+  await page.refresh(reading((data) => (data.fleet = fleetRow(0, data.cluster))));
+  assert.equal(page.loading.hidden, true);
+  assert.match(page.sync.textContent, /Sampled/);
+  assert.equal(page.fleetHealth.hidden, false);
+});
+
+test("single-context collection health is an optional disclosure and keeps its open state", async () => {
+  const hasHealth = (data) => {
+    data.health = {
+      gpuCount: 6, deviceCount: 4, verifiedGpus: 3, utilCount: 4,
+      utilPct: 20, maxTempC: 65, temperatureCount: 4, xidCount: 4, xidGpus: 1,
+      collection: { inventoryMs: 15 },
+      oldestSampleAt: Date.parse(data.time) / 1000 - 20,
+      lastReadAt: Date.parse(data.time) / 1000 - 5,
+    };
+  };
+  const page = await dashboard(reading(hasHealth));
+  assert.deepEqual(page.asked, ["/status?seen=0"]);
+  assert.match(asset("index.html"), /<details class="panel" id="sampleHealth" hidden>/);
+  assert.equal(page.sampleHealth.hidden, false);
+  assert.match(page.sampleHealthState.textContent, /4 \/ 6 GPUs reporting/);
+  assert.match(page.sampleHealthBody.textContent, /Peak temperature 65 °C 4 \/ 6 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /Placement verified 3/);
+  assert.match(page.sampleHealthBody.textContent, /Kubernetes inventory 15 ms/);
+  assert.match(page.sampleHealthBody.textContent, /Oldest source timestamp/);
+  assert.match(page.sampleHealthBody.textContent, /Last exporter receipt/);
+  assert.doesNotMatch(page.sampleHealthBody.textContent, /Scheduled to complete|Consecutive failures/);
+  page.sampleHealth.open = true;
+  await page.refresh(reading(hasHealth, 60));
+  assert.equal(page.sampleHealth.open, true);
+  await page.refresh(reading((data) => delete data.health, 120));
+  assert.equal(page.sampleHealth.hidden, true);
+  assert.equal(page.inventory.hidden, false);
+});
+
+test("saved direct health keeps recorded values and omits scheduler evidence", async () => {
+  const page = await dashboard(reading((data) => {
+    data.recorded = true;
+    data.standalone = true;
+    data.health = {
+      gpuCount: 4, deviceCount: 4, powerThrottleCount: 2, powerThrottleSeconds: 0,
+      thermalThrottleCount: 0, thermalThrottleSeconds: null,
+      telemetryExpiresAt: Date.parse(data.time) / 1000 - 1,
+      collection: { inventoryMs: 15 },
+    };
+  }));
+  assert.match(page.sync.textContent, /Last read/);
+  assert.equal(page.sampleHealth.hidden, false);
+  assert.equal(page.sampleHealthState.textContent, "Saved sample");
+  assert.doesNotMatch(page.sampleHealthBody.textContent, /Kubernetes|Placement verified|Current|Telemetry expired/);
+  assert.match(page.sampleHealthBody.textContent, /Power throttling 0 s 2 \/ 4 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /Thermal throttling — 0 \/ 4 GPUs/);
+});
+
+test("timestamped health stops reporting between polls on both dashboards", async () => {
+  const when = Date.parse(demo.time) / 1000 + 5;
+  const fleet = await dashboardAt({ mode: "fleet" }, fleetReading([
+    fleetRow(0, "Timestamped", { telemetryExpiresAt: when }),
+  ]));
+  assert.doesNotMatch(fleet.fleetRows.textContent, /Telemetry expired/);
+  fleet.now += 15000;
+  fleet.tick();
+  assert.match(fleet.fleetRows.textContent, /Telemetry expired/);
+  assert.match(fleet.fleetCount.textContent, /1 need attention/);
+  assert.match(fleet.fleetTotals.textContent, /Free scheduler GPUs 2 \/ 4/);
+  assert.match(fleet.fleetTotals.textContent, /Mean GPU utilization —/);
+  assert.match(fleet.fleetRows.innerHTML, /fleetBadge fresh/);
+  assert.equal(fleet.asked.length, 1);
+
+  const single = await dashboard(reading((data) => {
+    data.health = { gpuCount: 4, deviceCount: 4, utilCount: 4, utilPct: 25, telemetryExpiresAt: when };
+  }));
+  assert.match(single.sampleHealthBody.textContent, /25\.0%/);
+  single.now += 15000;
+  single.tick();
+  assert.match(single.sampleHealthState.textContent, /Telemetry expired/);
+  assert.doesNotMatch(single.sampleHealthBody.textContent, /25\.0%/);
+  assert.equal(single.asked.length, 1);
+});
+
+test("the single dashboard follows a fast sampler and preserves explicit refresh choices", async () => {
+  const sampled = (seconds = 0) => reading((data) => {
+    data.health = {
+      interval: 20,
+      metricsDisabled: true,
+      collection: { backgroundWatch: { lists: 2, renewals: 1, failures: 0 } },
+    };
+  }, seconds);
+  const page = await dashboard(sampled());
+  assert.equal(page.interval.value, "sampler");
+  assert.match(page.interval.innerHTML, /Follow sampler \(20 s\)/);
+  assert.match(page.interval.innerHTML, /Every minute/);
+  assert.equal(page.timer.wait, 20000);
+  assert.match(page.sampleHealthBody.textContent, /Collection cadence every 20 seconds/);
+  assert.match(page.sampleHealthBody.textContent, /Background watch totals · 2 lists · 1 renewal · 0 failures/);
+  page.now += 20000;
+  page.timer.run();
+  await page.answer(sampled(20));
+  assert.equal(page.headers.at(-1)["X-GPUpeek-Interval"], "60");
+  page.interval.value = "60";
+  page.interval.onchange();
+  assert.equal(page.timer.wait, 60000);
+  await page.refresh(sampled(40));
+  assert.equal(page.interval.value, "60");
+  assert.equal(page.headers.at(-1)["X-GPUpeek-Interval"], "manual");
+  page.interval.value = "0";
+  page.interval.onchange();
+  await page.refresh(sampled(60));
+  assert.equal(page.interval.value, "0");
+  assert.equal(page.timer, undefined);
+});
+
+test("fleet cadence adjusts cached refreshes and respects a choice made during startup", async () => {
+  const waiting = fleetRow(0, "warming", { state: "pending" });
+  const first = { ...fleetReading([waiting]), interval: 25 };
+  const page = await dashboardAt({ mode: "fleet" }, first);
+  assert.equal(page.interval.value, "sampler");
+  assert.match(page.specs.textContent, /Samples every 25 seconds/);
+  assert.equal(page.timer.wait, 5000);
+  page.interval.value = "120";
+  page.interval.onchange();
+  assert.equal(page.timer.wait, 120000);
+  await page.refresh({
+    ...fleetReading([fleetRow(0, "ready", { ageSeconds: 10 })]),
+    interval: 25,
+  });
+  assert.equal(page.interval.value, "120");
+  assert.equal(page.timer.wait, 120000);
+  page.interval.value = "sampler";
+  page.interval.onchange();
+  assert.equal(page.timer.wait, 25000);
+  page.interval.value = "0";
+  page.interval.onchange();
+  page.now += 30000;
+  page.visibility();
+  assert.equal(page.timer, undefined);
+  assert.deepEqual(page.asked, ["/fleet", "/fleet"]);
+});
+
+test("detail freshness uses two collection intervals regardless of dashboard refresh selection", async () => {
+  const detail = reading((data) => {
+    data.fleet = fleetRow(0, data.cluster, {
+      interval: 17,
+      ageSeconds: 22,
+      attempts: 73, missedSlots: 2, overruns: 1,
+      collection: { backgroundWatch: { lists: 1, renewals: 0, failures: 1 } },
+    });
+  });
+  const page = await dashboardAt({ mode: "fleetDetail", pathname: "/cluster/0/" }, detail);
+  assert.equal(page.timer.wait, 17000);
+  assert.match(page.sync.textContent, /Sampled/);
+  assert.match(page.fleetHealth.textContent, /Collection cadence every 17 seconds/);
+  assert.match(page.fleetHealth.textContent, /Completed attempts 73/);
+  assert.match(page.fleetHealth.textContent, /Missed starts 2/);
+  assert.match(page.fleetHealth.textContent, /Collection overruns 1/);
+  assert.match(page.fleetHealth.textContent, /Background watch totals · 1 list · 0 renewals · 1 failure/);
+  page.interval.value = "300";
+  page.interval.onchange();
+  page.now += 12000;
+  page.tick();
+  assert.match(page.sync.textContent, /Last read/);
+  assert.equal(page.finder.hidden, true);
+  assert.equal(page.asked.length, 1);
+});
+
+test("additional device metrics show only supported values and keep the disclosure open", async () => {
+  const performance = {
+    tensorUtil: { count: 3, value: 0.45 },
+    dramUtil: { count: 4, value: 0 },
+    encoderUtil: { count: 0, value: 0 },
+    decoderUtil: { count: 2, value: 0.25 },
+    smClockHz: { count: 4, value: 975000000 },
+    memoryClockHz: { count: 2, value: 1860000000 },
+    memoryTempC: { count: 3, value: 74 },
+    pcieRx: { count: 2, value: 182500000 },
+    pcieTx: { count: 3, value: 25000000 },
+    energyJoules: { count: 2, value: 2500 },
+    pcieReplays: { count: 4, value: 30 },
+    correctableRows: { count: 1, value: 7 },
+    uncorrectableRows: { count: 1, value: 0 },
+    remapFailed: { count: 2, value: 0 },
+  };
+  const makeReading = (seconds, tensor) => reading((data) => {
+    data.health = {
+      gpuCount: 4,
+      performance: { ...performance, tensorUtil: { count: 3, value: tensor } },
+    };
+  }, seconds);
+  const page = await dashboard(makeReading(0, 0.45));
+  assert.equal(page.devicePerformance.open, false);
+  assert.match(page.sampleHealthBody.textContent, /Mean tensor activity 45\.0% 3 \/ 4 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /Mean DRAM activity 0\.0% 4 \/ 4 GPUs/);
+  assert.doesNotMatch(page.sampleHealthBody.textContent, /Mean encoder utilization|Mean graphics engine activity/);
+  assert.match(page.sampleHealthBody.textContent, /Mean decoder utilization 25\.0% 2 \/ 4 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /Mean SM clock 975\.0 MHz 4 \/ 4 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /Mean memory clock 1,860\.0 MHz 2 \/ 4 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /Peak memory temperature 74\.0 °C 3 \/ 4 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /PCIe receive throughput 182\.5 MB\/s 2 \/ 4 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /PCIe transmit throughput 25\.0 MB\/s 3 \/ 4 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /Cumulative energy 2,500\.0 J 2 \/ 4 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /Cumulative PCIe replays 30 4 \/ 4 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /Correctable row remaps 7 1 \/ 4 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /Uncorrectable row remaps 0 1 \/ 4 GPUs/);
+  assert.match(page.sampleHealthBody.textContent, /GPUs with a failed row remap 0 2 \/ 4 GPUs/);
+  const previous = page.devicePerformanceSummary;
+  previous.focus();
+  page.devicePerformance.open = true;
+  await page.refresh(makeReading(60, 0.55));
+  assert.equal(page.devicePerformance.open, true);
+  assert.notEqual(page.devicePerformanceSummary, previous);
+  assert.equal(page.activeElement, page.devicePerformanceSummary);
+  assert.match(page.sampleHealthBody.textContent, /Mean tensor activity 55\.0%/);
+});
+
+test("fleet detail withholds expired additional metrics and restores the disclosure on recovery", async () => {
+  const snapshot = (seconds, performance) => reading((data) => {
+    data.fleet = fleetRow(0, data.cluster, {
+      ageSeconds: 0,
+      telemetryExpiresAt: Date.parse(data.time) / 1000 + 5,
+      performance,
+    });
+  }, seconds);
+  const performance = { engineUtil: { count: 2, value: 0.5 } };
+  const page = await dashboardAt({ mode: "fleetDetail", pathname: "/cluster/0/" },
+    snapshot(0, performance),
+  );
+  assert.match(page.fleetHealth.textContent, /Mean graphics engine activity 50\.0% 2 \/ 4 GPUs/);
+  page.devicePerformance.open = true;
+  page.now += 15000;
+  page.tick();
+  assert.match(page.fleetHealth.textContent, /Telemetry expired/);
+  assert.doesNotMatch(page.fleetHealth.textContent, /Additional device metrics/);
+  assert.equal(page.devicePerformance, undefined);
+  await page.refresh(snapshot(15, performance));
+  assert.match(page.fleetHealth.textContent, /Additional device metrics/);
+  assert.equal(page.devicePerformance.open, true);
+  await page.refresh(snapshot(16, {}));
+  assert.equal(page.devicePerformance, undefined);
 });

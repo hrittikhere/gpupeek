@@ -1,0 +1,168 @@
+{
+  "python": "3.14.7",
+  "workers": 32,
+  "single": [
+    {
+      "gpus": 40,
+      "nodes": 10,
+      "rounds": {
+        "normal": {
+          "ms": 256.98,
+          "verified_gpus": 40
+        },
+        "straggler": {
+          "ms": 304.68,
+          "verified_gpus": 36
+        },
+        "outage": {
+          "ms": 306.15,
+          "verified_gpus": 0
+        },
+        "recovery": {
+          "ms": 254.24,
+          "verified_gpus": 40
+        }
+      }
+    },
+    {
+      "gpus": 44,
+      "nodes": 11,
+      "rounds": {
+        "normal": {
+          "ms": 265.32,
+          "verified_gpus": 44
+        },
+        "straggler": {
+          "ms": 304.57,
+          "verified_gpus": 40
+        },
+        "outage": {
+          "ms": 302.25,
+          "verified_gpus": 0
+        },
+        "recovery": {
+          "ms": 261.19,
+          "verified_gpus": 44
+        }
+      }
+    },
+    {
+      "gpus": 80,
+      "nodes": 20,
+      "rounds": {
+        "normal": {
+          "ms": 267.19,
+          "verified_gpus": 80
+        },
+        "straggler": {
+          "ms": 305.91,
+          "verified_gpus": 76
+        },
+        "outage": {
+          "ms": 305.74,
+          "verified_gpus": 0
+        },
+        "recovery": {
+          "ms": 260.93,
+          "verified_gpus": 80
+        }
+      }
+    },
+    {
+      "gpus": 90,
+      "nodes": 23,
+      "rounds": {
+        "normal": {
+          "ms": 266.78,
+          "verified_gpus": 90
+        },
+        "straggler": {
+          "ms": 306.21,
+          "verified_gpus": 86
+        },
+        "outage": {
+          "ms": 301.73,
+          "verified_gpus": 0
+        },
+        "recovery": {
+          "ms": 266.7,
+          "verified_gpus": 90
+        }
+      }
+    }
+  ],
+  "fleet": [
+    {
+      "contexts": 44,
+      "max_active": 44,
+      "wall_ms": 158.5,
+      "p95_finish_ms": 158.35,
+      "devices": 128,
+      "expected": 1936,
+      "complete": 2,
+      "empty": 41,
+      "never_started": 420,
+      "skipped_marked_failed": 0
+    },
+    {
+      "contexts": 44,
+      "max_active": 2,
+      "wall_ms": 2955.5,
+      "p95_finish_ms": 2821.23,
+      "devices": 1936,
+      "expected": 1936,
+      "complete": 44,
+      "empty": 0,
+      "never_started": 0,
+      "skipped_marked_failed": 0
+    },
+    {
+      "contexts": 80,
+      "max_active": 80,
+      "wall_ms": 158.03,
+      "p95_finish_ms": 157.94,
+      "devices": 128,
+      "expected": 3520,
+      "complete": 2,
+      "empty": 77,
+      "never_started": 816,
+      "skipped_marked_failed": 0
+    },
+    {
+      "contexts": 80,
+      "max_active": 2,
+      "wall_ms": 5368.24,
+      "p95_finish_ms": 5097.73,
+      "devices": 3520,
+      "expected": 3520,
+      "complete": 80,
+      "empty": 0,
+      "never_started": 0,
+      "skipped_marked_failed": 0
+    },
+    {
+      "contexts": 90,
+      "max_active": 90,
+      "wall_ms": 166.18,
+      "p95_finish_ms": 165.95,
+      "devices": 128,
+      "expected": 3960,
+      "complete": 2,
+      "empty": 87,
+      "never_started": 926,
+      "skipped_marked_failed": 0
+    },
+    {
+      "contexts": 90,
+      "max_active": 2,
+      "wall_ms": 6027.57,
+      "p95_finish_ms": 5758.25,
+      "devices": 3960,
+      "expected": 3960,
+      "complete": 90,
+      "empty": 0,
+      "never_started": 0,
+      "skipped_marked_failed": 0
+    }
+  ]
+}

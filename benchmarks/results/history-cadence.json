@@ -1,0 +1,73 @@
+{
+  "python": "3.14.7",
+  "platform": "Darwin",
+  "architecture": "arm64",
+  "sqlite": "3.53.4",
+  "gpus": 44,
+  "nodes": 11,
+  "duration_hours": 24,
+  "warm_queries_per_case": 21,
+  "elapsed_seconds": 4.551,
+  "cases": [
+    {
+      "cadence_seconds": 60,
+      "points": 1441,
+      "disk_bytes": 3112960,
+      "gpu_hours": 528.0,
+      "idle_gpu_hours": 48.0,
+      "record": {
+        "count": 1441,
+        "median_ms": 0.532,
+        "p95_ms": 0.684,
+        "max_ms": 3.488,
+        "total_ms": 818.936
+      },
+      "charts": {
+        "count": 21,
+        "median_ms": 0.617,
+        "p95_ms": 0.801,
+        "max_ms": 0.886,
+        "total_ms": 13.408,
+        "json_bytes": 50798
+      },
+      "full_history": {
+        "count": 21,
+        "median_ms": 23.486,
+        "p95_ms": 25.167,
+        "max_ms": 25.206,
+        "total_ms": 491.685,
+        "json_bytes": 230300
+      }
+    },
+    {
+      "cadence_seconds": 30,
+      "points": 2881,
+      "disk_bytes": 6250496,
+      "gpu_hours": 528.0,
+      "idle_gpu_hours": 48.0,
+      "record": {
+        "count": 2881,
+        "median_ms": 0.545,
+        "p95_ms": 0.695,
+        "max_ms": 7.193,
+        "total_ms": 1678.544
+      },
+      "charts": {
+        "count": 21,
+        "median_ms": 1.015,
+        "p95_ms": 1.181,
+        "max_ms": 1.205,
+        "total_ms": 21.564,
+        "json_bytes": 101274
+      },
+      "full_history": {
+        "count": 21,
+        "median_ms": 44.279,
+        "p95_ms": 44.794,
+        "max_ms": 45.225,
+        "total_ms": 931.458,
+        "json_bytes": 457896
+      }
+    }
+  ]
+}

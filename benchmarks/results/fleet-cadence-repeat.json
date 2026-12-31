@@ -1,0 +1,432 @@
+{
+  "python": "3.14.7",
+  "time_scale": 20,
+  "ticks_per_context": 6,
+  "modeled_interval_s": 30.0,
+  "modeled_mean_delay_s": 2.1,
+  "modeled_exporter_budget_s": 15.0,
+  "context_workers_per_pool": 4,
+  "exporter_workers_per_pool": 32,
+  "exporters_per_context": 11,
+  "gpus_per_context": 44,
+  "cases": [
+    {
+      "contexts": 80,
+      "pools": 2,
+      "silent_contexts_at_tick_2": 0,
+      "planned": 480,
+      "attempts": 480,
+      "complete": 480,
+      "missed_ticks": 0,
+      "started_past_next_tick": 0,
+      "finished_past_next_tick": 0,
+      "p95_admission_lag_modeled_s": 11.276,
+      "p95_scheduled_to_complete_modeled_s": 14.456,
+      "coverage_pct_of_planned": {
+        "utilCount": 100.0,
+        "memoryCount": 100.0,
+        "powerCount": 100.0,
+        "temperatureCount": 100.0,
+        "nvlinkCount": 100.0
+      }
+    },
+    {
+      "contexts": 80,
+      "pools": 3,
+      "silent_contexts_at_tick_2": 0,
+      "planned": 480,
+      "attempts": 480,
+      "complete": 480,
+      "missed_ticks": 0,
+      "started_past_next_tick": 0,
+      "finished_past_next_tick": 0,
+      "p95_admission_lag_modeled_s": 0.112,
+      "p95_scheduled_to_complete_modeled_s": 2.962,
+      "coverage_pct_of_planned": {
+        "utilCount": 100.0,
+        "memoryCount": 100.0,
+        "powerCount": 100.0,
+        "temperatureCount": 100.0,
+        "nvlinkCount": 100.0
+      }
+    },
+    {
+      "contexts": 90,
+      "pools": 2,
+      "silent_contexts_at_tick_2": 0,
+      "planned": 540,
+      "attempts": 493,
+      "complete": 493,
+      "missed_ticks": 47,
+      "started_past_next_tick": 43,
+      "finished_past_next_tick": 90,
+      "p95_admission_lag_modeled_s": 31.19,
+      "p95_scheduled_to_complete_modeled_s": 34.48,
+      "coverage_pct_of_planned": {
+        "utilCount": 91.296,
+        "memoryCount": 91.296,
+        "powerCount": 91.296,
+        "temperatureCount": 91.296,
+        "nvlinkCount": 91.296
+      }
+    },
+    {
+      "contexts": 90,
+      "pools": 3,
+      "silent_contexts_at_tick_2": 0,
+      "planned": 540,
+      "attempts": 540,
+      "complete": 540,
+      "missed_ticks": 0,
+      "started_past_next_tick": 0,
+      "finished_past_next_tick": 0,
+      "p95_admission_lag_modeled_s": 0.111,
+      "p95_scheduled_to_complete_modeled_s": 2.945,
+      "coverage_pct_of_planned": {
+        "utilCount": 100.0,
+        "memoryCount": 100.0,
+        "powerCount": 100.0,
+        "temperatureCount": 100.0,
+        "nvlinkCount": 100.0
+      }
+    },
+    {
+      "contexts": 90,
+      "pools": 3,
+      "silent_contexts_at_tick_2": 9,
+      "planned": 540,
+      "attempts": 539,
+      "complete": 530,
+      "missed_ticks": 1,
+      "started_past_next_tick": 0,
+      "finished_past_next_tick": 1,
+      "p95_admission_lag_modeled_s": 22.265,
+      "p95_scheduled_to_complete_modeled_s": 26.263,
+      "coverage_pct_of_planned": {
+        "utilCount": 98.148,
+        "memoryCount": 98.148,
+        "powerCount": 98.148,
+        "temperatureCount": 98.148,
+        "nvlinkCount": 98.148
+      },
+      "fault_routing": "one_pool",
+      "complete_next_attempt": 9,
+      "complete_next_tick": 8,
+      "affected": {
+        "planned": 54,
+        "attempts": 53,
+        "complete": 44,
+        "missed_ticks": 1,
+        "started_past_next_tick": 0,
+        "finished_past_next_tick": 1,
+        "p95_admission_lag_modeled_s": 22.771,
+        "p95_scheduled_to_complete_modeled_s": 26.548,
+        "outage_tick": {
+          "planned": 9,
+          "attempts": 9,
+          "complete": 0,
+          "missed_ticks": 0,
+          "started_past_next_tick": 0,
+          "finished_past_next_tick": 1,
+          "p95_admission_lag_modeled_s": 22.29,
+          "p95_scheduled_to_complete_modeled_s": 37.487
+        }
+      },
+      "same_pool_peers": {
+        "planned": 126,
+        "attempts": 126,
+        "complete": 126,
+        "missed_ticks": 0,
+        "started_past_next_tick": 0,
+        "finished_past_next_tick": 0,
+        "p95_admission_lag_modeled_s": 24.523,
+        "p95_scheduled_to_complete_modeled_s": 28.089,
+        "outage_tick": {
+          "planned": 21,
+          "attempts": 21,
+          "complete": 21,
+          "missed_ticks": 0,
+          "started_past_next_tick": 0,
+          "finished_past_next_tick": 0,
+          "p95_admission_lag_modeled_s": 25.302,
+          "p95_scheduled_to_complete_modeled_s": 28.522
+        }
+      },
+      "other_pools": {
+        "planned": 360,
+        "attempts": 360,
+        "complete": 360,
+        "missed_ticks": 0,
+        "started_past_next_tick": 0,
+        "finished_past_next_tick": 0,
+        "p95_admission_lag_modeled_s": 0.117,
+        "p95_scheduled_to_complete_modeled_s": 2.953,
+        "outage_tick": {
+          "planned": 60,
+          "attempts": 60,
+          "complete": 60,
+          "missed_ticks": 0,
+          "started_past_next_tick": 0,
+          "finished_past_next_tick": 0,
+          "p95_admission_lag_modeled_s": 0.112,
+          "p95_scheduled_to_complete_modeled_s": 2.926
+        }
+      }
+    },
+    {
+      "contexts": 90,
+      "pools": 3,
+      "silent_contexts_at_tick_2": 9,
+      "planned": 540,
+      "attempts": 540,
+      "complete": 528,
+      "missed_ticks": 0,
+      "started_past_next_tick": 0,
+      "finished_past_next_tick": 0,
+      "p95_admission_lag_modeled_s": 10.487,
+      "p95_scheduled_to_complete_modeled_s": 14.486,
+      "coverage_pct_of_planned": {
+        "utilCount": 98.283,
+        "memoryCount": 98.283,
+        "powerCount": 98.283,
+        "temperatureCount": 98.283,
+        "nvlinkCount": 98.283
+      },
+      "fault_routing": "round_robin",
+      "complete_next_attempt": 9,
+      "complete_next_tick": 9,
+      "affected": {
+        "planned": 54,
+        "attempts": 54,
+        "complete": 45,
+        "missed_ticks": 0,
+        "started_past_next_tick": 0,
+        "finished_past_next_tick": 0,
+        "p95_admission_lag_modeled_s": 6.921,
+        "p95_scheduled_to_complete_modeled_s": 15.228,
+        "outage_tick": {
+          "planned": 9,
+          "attempts": 9,
+          "complete": 0,
+          "missed_ticks": 0,
+          "started_past_next_tick": 0,
+          "finished_past_next_tick": 0,
+          "p95_admission_lag_modeled_s": 0.077,
+          "p95_scheduled_to_complete_modeled_s": 15.27
+        }
+      },
+      "same_pool_peers": {
+        "planned": 486,
+        "attempts": 486,
+        "complete": 483,
+        "missed_ticks": 0,
+        "started_past_next_tick": 0,
+        "finished_past_next_tick": 0,
+        "p95_admission_lag_modeled_s": 10.654,
+        "p95_scheduled_to_complete_modeled_s": 14.065,
+        "outage_tick": {
+          "planned": 81,
+          "attempts": 81,
+          "complete": 78,
+          "missed_ticks": 0,
+          "started_past_next_tick": 0,
+          "finished_past_next_tick": 0,
+          "p95_admission_lag_modeled_s": 11.371,
+          "p95_scheduled_to_complete_modeled_s": 15.369
+        }
+      }
+    },
+    {
+      "contexts": 90,
+      "pools": 3,
+      "silent_contexts_at_tick_2": 9,
+      "planned": 540,
+      "attempts": 540,
+      "complete": 531,
+      "missed_ticks": 0,
+      "started_past_next_tick": 0,
+      "finished_past_next_tick": 0,
+      "p95_admission_lag_modeled_s": 5.545,
+      "p95_scheduled_to_complete_modeled_s": 9.243,
+      "coverage_pct_of_planned": {
+        "utilCount": 98.333,
+        "memoryCount": 98.333,
+        "powerCount": 98.333,
+        "temperatureCount": 98.333,
+        "nvlinkCount": 98.333
+      },
+      "fault_routing": "interleaved",
+      "complete_next_attempt": 9,
+      "complete_next_tick": 9,
+      "affected": {
+        "planned": 54,
+        "attempts": 54,
+        "complete": 45,
+        "missed_ticks": 0,
+        "started_past_next_tick": 0,
+        "finished_past_next_tick": 0,
+        "p95_admission_lag_modeled_s": 6.234,
+        "p95_scheduled_to_complete_modeled_s": 19.092,
+        "outage_tick": {
+          "planned": 9,
+          "attempts": 9,
+          "complete": 0,
+          "missed_ticks": 0,
+          "started_past_next_tick": 0,
+          "finished_past_next_tick": 0,
+          "p95_admission_lag_modeled_s": 4.154,
+          "p95_scheduled_to_complete_modeled_s": 19.367
+        }
+      },
+      "same_pool_peers": {
+        "planned": 486,
+        "attempts": 486,
+        "complete": 486,
+        "missed_ticks": 0,
+        "started_past_next_tick": 0,
+        "finished_past_next_tick": 0,
+        "p95_admission_lag_modeled_s": 5.545,
+        "p95_scheduled_to_complete_modeled_s": 9.013,
+        "outage_tick": {
+          "planned": 81,
+          "attempts": 81,
+          "complete": 81,
+          "missed_ticks": 0,
+          "started_past_next_tick": 0,
+          "finished_past_next_tick": 0,
+          "p95_admission_lag_modeled_s": 5.398,
+          "p95_scheduled_to_complete_modeled_s": 8.947
+        }
+      },
+      "repeat": 1
+    },
+    {
+      "contexts": 90,
+      "pools": 3,
+      "silent_contexts_at_tick_2": 9,
+      "planned": 540,
+      "attempts": 540,
+      "complete": 531,
+      "missed_ticks": 0,
+      "started_past_next_tick": 0,
+      "finished_past_next_tick": 0,
+      "p95_admission_lag_modeled_s": 5.463,
+      "p95_scheduled_to_complete_modeled_s": 9.265,
+      "coverage_pct_of_planned": {
+        "utilCount": 98.333,
+        "memoryCount": 98.333,
+        "powerCount": 98.333,
+        "temperatureCount": 98.333,
+        "nvlinkCount": 98.333
+      },
+      "fault_routing": "interleaved",
+      "complete_next_attempt": 9,
+      "complete_next_tick": 9,
+      "affected": {
+        "planned": 54,
+        "attempts": 54,
+        "complete": 45,
+        "missed_ticks": 0,
+        "started_past_next_tick": 0,
+        "finished_past_next_tick": 0,
+        "p95_admission_lag_modeled_s": 6.296,
+        "p95_scheduled_to_complete_modeled_s": 19.175,
+        "outage_tick": {
+          "planned": 9,
+          "attempts": 9,
+          "complete": 0,
+          "missed_ticks": 0,
+          "started_past_next_tick": 0,
+          "finished_past_next_tick": 0,
+          "p95_admission_lag_modeled_s": 4.192,
+          "p95_scheduled_to_complete_modeled_s": 19.416
+        }
+      },
+      "same_pool_peers": {
+        "planned": 486,
+        "attempts": 486,
+        "complete": 486,
+        "missed_ticks": 0,
+        "started_past_next_tick": 0,
+        "finished_past_next_tick": 0,
+        "p95_admission_lag_modeled_s": 5.463,
+        "p95_scheduled_to_complete_modeled_s": 8.943,
+        "outage_tick": {
+          "planned": 81,
+          "attempts": 81,
+          "complete": 81,
+          "missed_ticks": 0,
+          "started_past_next_tick": 0,
+          "finished_past_next_tick": 0,
+          "p95_admission_lag_modeled_s": 5.261,
+          "p95_scheduled_to_complete_modeled_s": 8.757
+        }
+      },
+      "repeat": 2
+    },
+    {
+      "contexts": 90,
+      "pools": 3,
+      "silent_contexts_at_tick_2": 9,
+      "planned": 540,
+      "attempts": 540,
+      "complete": 531,
+      "missed_ticks": 0,
+      "started_past_next_tick": 0,
+      "finished_past_next_tick": 0,
+      "p95_admission_lag_modeled_s": 5.407,
+      "p95_scheduled_to_complete_modeled_s": 9.189,
+      "coverage_pct_of_planned": {
+        "utilCount": 98.333,
+        "memoryCount": 98.333,
+        "powerCount": 98.333,
+        "temperatureCount": 98.333,
+        "nvlinkCount": 98.333
+      },
+      "fault_routing": "interleaved",
+      "complete_next_attempt": 9,
+      "complete_next_tick": 9,
+      "affected": {
+        "planned": 54,
+        "attempts": 54,
+        "complete": 45,
+        "missed_ticks": 0,
+        "started_past_next_tick": 0,
+        "finished_past_next_tick": 0,
+        "p95_admission_lag_modeled_s": 5.98,
+        "p95_scheduled_to_complete_modeled_s": 19.143,
+        "outage_tick": {
+          "planned": 9,
+          "attempts": 9,
+          "complete": 0,
+          "missed_ticks": 0,
+          "started_past_next_tick": 0,
+          "finished_past_next_tick": 0,
+          "p95_admission_lag_modeled_s": 4.187,
+          "p95_scheduled_to_complete_modeled_s": 19.386
+        }
+      },
+      "same_pool_peers": {
+        "planned": 486,
+        "attempts": 486,
+        "complete": 486,
+        "missed_ticks": 0,
+        "started_past_next_tick": 0,
+        "finished_past_next_tick": 0,
+        "p95_admission_lag_modeled_s": 5.407,
+        "p95_scheduled_to_complete_modeled_s": 8.851,
+        "outage_tick": {
+          "planned": 81,
+          "attempts": 81,
+          "complete": 81,
+          "missed_ticks": 0,
+          "started_past_next_tick": 0,
+          "finished_past_next_tick": 0,
+          "p95_admission_lag_modeled_s": 5.216,
+          "p95_scheduled_to_complete_modeled_s": 8.76
+        }
+      },
+      "repeat": 3
+    }
+  ]
+}

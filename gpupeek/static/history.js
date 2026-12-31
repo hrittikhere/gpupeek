@@ -16,10 +16,11 @@
   const isSample = (p) => p.gpuCount != null || p.free != null;
   const number = (v, digits = 1, unit = "") =>
     v == null ? "—" : v.toFixed(digits) + unit;
-  const time = (ts) =>
+  const time = (ts, showSeconds = false) =>
     new Date(ts * 1000).toLocaleTimeString([], {
       hour: "2-digit",
       minute: "2-digit",
+      second: showSeconds ? "2-digit" : undefined,
       hour12: false,
     });
   function duration(seconds) {
@@ -65,11 +66,25 @@
               <polyline vector-effect="non-scaling-stroke" fill="none" stroke="currentColor" stroke-width="2" points="${points.join(" ")}"/>`;
       })
       .join("");
+    const gaps = [];
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i][key] != null) continue;
+      const start = rows[i - 1]?.ts ?? now - minutes * 60;
+      while (i + 1 < rows.length && rows[i + 1][key] == null) i++;
+      const end = rows[i + 1]?.ts ?? now;
+      const x = position(start, now) * 240;
+      const width = (position(end, now) - position(start, now)) * 240;
+      if (width > 0) gaps.push(
+        `<rect class="historyGap" x="${x.toFixed(2)}" y="4" width="${width.toFixed(2)}" height="64" fill="url(#gap-${key})"/>`,
+      );
+    }
     return `<div class="trend" data-key="${key}">
       <div>${label} <small></small></div><b></b>
       <svg viewBox="0 0 240 72" aria-hidden="true" preserveAspectRatio="none">
+        <defs><pattern id="gap-${key}" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(32)">
+        <line x1="0" x2="0" y1="0" y2="7" stroke="var(--line)" stroke-width="2"/></pattern></defs>
         <path stroke="var(--line)" stroke-dasharray="3 4" d="M0 4H240M0 36H240M0 68H240"/>
-        ${paths}<line y1="0" y2="72" stroke="currentColor" stroke-dasharray="3 3"/>
+        ${gaps.join("")}${paths}<line class="historyCursor" y1="0" y2="72" stroke="currentColor" stroke-dasharray="3 3"/>
       </svg><div class="ticks"><span>${time(now - minutes * 60)}</span><span>${time(now)}</span></div></div>`;
   }
   function position(ts, now) {
@@ -81,6 +96,8 @@
     const visible = direct ? charts.slice(1) : charts;
     graphs.innerHTML = visible.map((c) => chart(c, rows, now)).join("");
     const slider = $("sampleIndex");
+    const sampleTime = $("sampleTime");
+    const dense = samples.some((row, i) => i > 0 && row.ts - samples[i - 1].ts < 60);
     slider.max = Math.max(0, samples.length - 1);
     slider.disabled = samples.length < 2;
     function inspect(index) {
@@ -88,8 +105,9 @@
       if (!row) return;
       slider.value = index;
       slider.sampleTime = row.ts;
-      const stamp = time(row.ts);
-      $("sampleTime").textContent = stamp;
+      const stamp = time(row.ts, dense);
+      sampleTime.textContent = stamp;
+      sampleTime.dateTime = new Date(row.ts * 1000).toISOString();
       slider.setAttribute("aria-valuetext", stamp);
       visible.forEach(([key, , unit, coverage], i) => {
         const card = graphs.children[i];
@@ -103,10 +121,10 @@
                 unit,
               );
         card.querySelector("small").textContent = coverage
-          ? (row[coverage] || 0) + "/" + row.gpuCount + " GPUs"
+          ? (row[coverage] || 0) + "/" + (row.gpuCount ?? "—") + " GPUs"
           : "Scheduler";
         const x = position(row.ts, now) * 240;
-        const line = card.querySelector("line");
+        const line = card.querySelector(".historyCursor");
         line.setAttribute("x1", x);
         line.setAttribute("x2", x);
       });
@@ -167,7 +185,7 @@
         "Reserved",
         "Utilization",
         "VRAM / GPU",
-        "Samples",
+        "Minutes covered",
         "Idle check",
       ],
       pods.map((p) => [
@@ -260,7 +278,7 @@
     const timeout = setTimeout(() => active.abort(), 30000);
     try {
       const response = await fetch(
-        (direct ? "/charts" : "/history") + "?minutes=" + minutes,
+        dashboardPath(direct ? "charts" : "history") + "?minutes=" + minutes,
         {
           cache: "no-store",
           signal: active.signal,
@@ -312,13 +330,15 @@
       body.innerHTML = samples
         ? `
         <div id="trends" class="${direct ? "telemetry" : ""}"></div>
-        <div class="scrub"><label for="sampleIndex">Reading at <b id="sampleTime"></b></label><input id="sampleIndex" type="range" min="0" step="1"><span>${samples} ${samples === 1 ? "sample" : "samples"}</span>${csvButton("readingsCsv", "readings")}</div>
+        <p class="historyNote"><span class="historyGapKey" aria-hidden="true"></span> Shaded bands indicate missing readings. Metric counts show GPUs with a reading.</p>
+        <div class="scrub"><label for="sampleIndex">Reading at <b><time id="sampleTime"></time></b></label><input id="sampleIndex" type="range" min="0" step="1"><span>${samples} ${samples === 1 ? "sample" : "samples"}</span>${csvButton("readingsCsv", "readings")}</div>
         ${
           direct
-            ? '<p class="historyNote">Each chart shows how many GPUs contributed to the reading. Gaps indicate missing data.</p>'
+            ? ""
             : `
         <div class="historyHeading"><h3>GPU-hours by submitter <small>Last ${windows[minutes]}</small></h3><nav id="hoursPager" class="pager" aria-label="GPU-hours by submitter" hidden></nav>${csvButton("hoursCsv", "GPU-hours")}</div><div id="hours"></div>
         <div class="historyHeading"><h3>${stale ? "Last recorded" : "Current"} reservations <small>${stale && !recorded ? "No recent sample" : "Last 15 min"}</small></h3><nav id="reservationsPager" class="pager" aria-label="Reservations" hidden></nav>${csvButton("reservationsCsv", "reservations")}</div><div id="reservations"></div>
+        ${idle.length ? '<p class="historyNote">A minute is covered when a sample has verified utilization for every reserved GPU. Multiple samples in the same minute count once.</p>' : ""}
         <p class="historyNote">Sustained idle requires 15 minutes of verified 0% utilization across every reserved GPU. Missing data breaks the streak. Idle GPUs remain reserved.</p>`
         }`
         : '<p class="historyNote">No readings in this window. Leave GPUpeek running to collect samples.</p>';

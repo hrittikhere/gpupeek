@@ -14,6 +14,8 @@ const art = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/>',
   active: '<path d="M2 12h5l4-9 4 18 3-9h4"/>',
   quiet: '<path d="M5 12h14"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+  sort: '<path d="M12 5v14m-5-5 5 5 5-5"/>',
 };
 const icon = (name, size = 17) =>
   '<svg aria-hidden="true" width="' +
@@ -29,13 +31,16 @@ const esc = (s) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+const fleetDetail = document.documentElement?.dataset?.fleetDetail === "true";
+const dashboardPath = (path) => (fleetDetail ? path : "/" + path);
 // With --private the key arrives in the fragment, which never leaves the browser. Session storage
 // is separate for each port. A cookie would also go to other servers on this computer.
 function takeKey() {
   const key = /^#key=([\w-]+)$/.exec(globalThis.location?.hash)?.[1];
   if (!key) return false;
   sessionStorage.setItem("gpupeek-key", key);
-  window.history.replaceState(null, "", "/");
+  const { pathname = "/", search = "" } = globalThis.location;
+  window.history.replaceState(null, "", pathname + search);
   return true;
 }
 function withKey(headers = {}) {
@@ -88,12 +93,43 @@ function update(id, html) {
   el.innerHTML = html;
   markup.set(el, html);
 }
+const validCollectionCadence = (seconds) => Number.isInteger(seconds) && seconds >= 15 && seconds <= 300;
+const collectionCadence = (seconds) => validCollectionCadence(seconds) ? seconds : 60;
+const cadenceText = (seconds) =>
+  seconds % 60 === 0
+    ? `every ${seconds / 60 === 1 ? "minute" : seconds / 60 + " minutes"}`
+    : `every ${seconds} seconds`;
+let followedCadence = 60,
+  refreshChosen = false,
+  defaultRefreshOptions;
+function followCollectionCadence(seconds) {
+  const cadence = Math.min(60, collectionCadence(seconds));
+  if (cadence === followedCadence) return;
+  const select = $("interval");
+  defaultRefreshOptions ??= select.innerHTML;
+  const choice = select.value;
+  const follows = choice === "sampler" || (choice === "60" && !refreshChosen);
+  followedCadence = cadence;
+  update("interval",
+    (cadence < 60 ? `<option value="sampler">Follow sampler (${cadence} s)</option>` : "") +
+      defaultRefreshOptions,
+  );
+  select.value = follows ? (cadence < 60 ? "sampler" : "60") : choice;
+}
+function dashboardInterval() {
+  const choice = $("interval").value;
+  return choice === "sampler" ? followedCadence : Number(choice);
+}
+function rememberRefreshChoice() {
+  refreshChosen = $("interval").value !== "sampler";
+}
 let data = null,
   filter = "all",
   started = 0,
   pending = false,
   error = false,
   locked = false,
+  waitingFleet = null,
   received = 0,
   complete = null,
   settled = new Set(),
@@ -126,7 +162,10 @@ const missing = (r) =>
 const provisional = (r) => r.provisional || r.jobs?.some((j) => j.recent);
 const gpuNodes = () => data.nodes.filter((r) => r.total && !excluded(r));
 const outOfDate = () =>
-  Date.now() - received > Math.max(120, Number($("interval").value) * 2) * 1000;
+  !!(data?.fleet?.stale || data?.fleet?.failed) ||
+  (fleetDetail
+    ? error || Date.now() - received >= collectionCadence(data?.fleet?.interval) * 2000
+    : Date.now() - received > Math.max(120, dashboardInterval() * 2) * 1000);
 // Explicit DCGM timestamps use a tighter limit than the dashboard refresh
 // interval. Recheck on copy as well as on the next visible timer tick.
 function sampleExpired(d) {
@@ -180,12 +219,14 @@ const names = {
 };
 function status() {
   if (!data) {
-    $("sync").textContent = error ? "Unavailable" : "Connecting…";
+    $("sync").textContent = error ? "Unavailable" : waitingFleet ? "Awaiting sample" : "Connecting…";
     $("loading").textContent = locked
       ? "This dashboard is private. Open the full address that GPUpeek printed in its terminal."
       : error
-      ? "GPUpeek could not read the inventory. Check the terminal, then select Refresh to try again."
-      : "Reading GPU inventory…";
+        ? "GPUpeek could not read the inventory. Check the terminal, then select Refresh to try again."
+        : fleetDetail
+          ? "Waiting for a cluster snapshot…"
+          : "Reading GPU inventory…";
     return;
   }
   const t = new Date(data.time),
@@ -194,7 +235,7 @@ function status() {
     hour12: false,
     timeZoneName: "short",
   });
-  $("sync").className = "status " + (stale ? "stale" : "");
+  $("sync").className = "status " + (stale ? "stale" : data.recorded ? "static" : "");
   $("sync").title = t.toString();
   const stamp =
     t.toLocaleDateString("en-GB", {
@@ -207,7 +248,9 @@ function status() {
   update(
     "sync",
     "<i></i>" +
-      (stale ? "Last read · " + stamp : "Updated " + tm) +
+      (stale || data.recorded
+        ? "Last read · " + stamp
+        : (fleetDetail ? "Sampled " : "Updated ") + tm) +
       (data.partial ? " · reading devices…" : ""),
   );
   const alerts = [],
@@ -224,6 +267,8 @@ function status() {
     notes.push(
       "Showing the last saved reading from a history file. No cluster is connected.",
     );
+  else if (fleetDetail && stale)
+    alerts.push("Showing a previous cluster snapshot. Check collection health below for the latest status.");
   else if (stale)
     alerts.push(
       "This reading is out of date." +
@@ -289,7 +334,7 @@ function status() {
   const unclear = gpuNodes().filter(
     (n) => !verified(n) && (!n.pending || n.telemetry) && !settled.has(n.name),
   );
-  if (unclear.length && !(data.recorded && stale))
+  if (unclear.length && !((data.recorded || fleetDetail) && stale))
     notes.push(
       "Some device IDs could not be verified against NVIDIA DCGM. Free counts use Kubernetes requests. Expand " +
         list(unclear) +
@@ -348,6 +393,8 @@ function render() {
   drawRows();
   status();
   window.renderDiagnostics?.(data);
+  if (fleetDetail) window.renderFleetHealth?.(data.fleet, renderedStale || error);
+  else window.renderSampleHealth?.(data, renderedStale || error);
 }
 function renderTelemetry() {
   let total = 0,
@@ -448,7 +495,7 @@ function renderCapacity() {
     whole.length +
     " GPU nodes";
   // An old recording cannot say where a job fits now.
-  $("finder").hidden = !!data.recorded && renderedStale;
+  $("finder").hidden = !!(data.recorded || fleetDetail) && renderedStale;
   drawFinder();
 }
 let listedModels;
@@ -1011,18 +1058,20 @@ async function copyNodes(id, nodes) {
 $("copy").onclick = () => copyNodes("copy", copyable(false));
 $("copyScheduler").onclick = () => copyNodes("copyScheduler", copyable(true));
 $("copyMatches").onclick = () => copyNodes("copyMatches", jobMatch().nodes);
+const refreshAnchor = () =>
+  fleetDetail || error || data?.recorded || collectionCadence(data?.health?.interval) < 60
+    ? started : received;
 function schedule() {
   clearTimeout(timer);
-  const secs = Number($("interval").value);
+  const secs = dashboardInterval();
+  if (secs && !refreshChosen && !document.hidden && !error && !data && waitingFleet?.state === "pending") {
+    timer = setTimeout(refresh, 5000);
+    return;
+  }
   if (secs && !document.hidden)
     timer = setTimeout(
       refresh,
-      Math.max(
-        10000,
-        (error || data?.recorded ? started : received) +
-          secs * 1000 -
-          Date.now(),
-      ),
+      Math.max(10000, refreshAnchor() + secs * 1000 - Date.now()),
     );
 }
 // Wait for sustained activity so a recently released GPU does not cause a warning.
@@ -1074,6 +1123,7 @@ function keepDevices(next, observedAt) {
   }
   if (next.partial && complete?.cluster === next.cluster)
     next.unsaved = complete.unsaved;
+  if (fleetDetail) return;
   next.nodes = next.nodes.map((n) => {
     const old = deviceCache.get(n.name);
     if (!n.pending) nodeMessages.set(n.name, n.telemetry);
@@ -1151,17 +1201,30 @@ async function refresh(byUser) {
     let revision, raw;
     do {
       const headers = {};
-      if (!seen)
-        headers["X-GPUpeek-Interval"] = byUser
-          ? "manual"
-          : $("interval").value || "60";
-      else if (revision) headers["X-GPUpeek-Revision"] = revision;
-      const res = await fetch("/status?seen=" + seen, {
+      if (!seen) {
+        const choice = $("interval").value;
+        // The faster browser timer follows the server sampler. Keep the existing
+        // request hint so another browser timer does not define collection cadence.
+        headers["X-GPUpeek-Interval"] = byUser ? "manual" : choice === "sampler" ? "60" : choice || "60";
+      } else if (revision) headers["X-GPUpeek-Revision"] = revision;
+      const res = await fetch(dashboardPath("status?seen=" + seen), {
         headers: withKey(headers),
         cache: "no-store",
         signal: AbortSignal.timeout(180000),
       });
       locked = res.status === 401;
+      if (fleetDetail && res.status === 503) {
+        const { fleet } = await res.json();
+        if (fleet && !data) {
+          waitingFleet = fleet;
+          error = !!fleet.failed;
+          followCollectionCadence(fleet.interval);
+          window.renderFleetHealth?.(fleet);
+          if (typeof fleet.name === "string")
+            update("cluster", icon("cluster", 16) + "<span>" + esc(fleet.name) + "</span>");
+          break;
+        }
+      }
       if (!res.ok) throw Error();
       const next = await res.json();
       if (!Array.isArray(next.nodes)) throw Error();
@@ -1188,7 +1251,7 @@ async function refresh(byUser) {
         next.time === data?.time && next.cluster === data?.cluster;
       // A shared automatic reading may predate this tab. The request
       // duration also counts if this computer slept during the refresh.
-      const age = Number(res.headers?.get("X-GPUpeek-Age"));
+      const age = Number(next.fleet?.ageSeconds ?? res.headers?.get("X-GPUpeek-Age"));
       const stamp =
         Number.isFinite(age) && age > 0
           ? Math.min(started, Date.now() - age * 1000)
@@ -1197,7 +1260,10 @@ async function refresh(byUser) {
       clockOffset = received - Date.parse(next.time);
       findStrays(next);
       keepDevices(next, received);
-      if (!next.partial) complete = next;
+      if (!next.partial) {
+        complete = next;
+        followCollectionCadence(next.recorded ? null : next.fleet?.interval ?? next.health?.interval);
+      }
       if (!sameReading)
         settled = next.cluster === data?.cluster ? verified : new Set();
       data = next;
@@ -1206,6 +1272,7 @@ async function refresh(byUser) {
       render();
       seen = next.partial;
     } while (seen);
+    if (!data) return;
     window.renderHistory?.(
       data.cluster,
       !!data.standalone,
@@ -1242,6 +1309,7 @@ async function refresh(byUser) {
 }
 $("reload").onclick = refresh;
 $("interval").onchange = () => {
+  rememberRefreshChoice();
   if (data) render();
   schedule();
 };
@@ -1254,18 +1322,27 @@ function checkAges() {
     if (!data.standalone) workloads();
   }
 }
-setInterval(checkAges, 15000);
-document.addEventListener("visibilitychange", () => {
-  checkAges();
-  if (
-    !document.hidden &&
-    Number($("interval").value) &&
-    (!data || Date.now() - received >= Number($("interval").value) * 1000)
-  )
-    refresh();
-  else if (!pending) schedule();
-});
 takeKey();
-// A new address differs only in its fragment, so the browser does not load the page again.
-globalThis.addEventListener?.("hashchange", () => takeKey() && refresh());
-refresh();
+if (document.documentElement?.dataset?.fleet === "true") {
+  window.startFleet();
+} else {
+  if (fleetDetail) {
+    $("fleetNav").hidden = false;
+    $("fleetBack").innerHTML = icon("arrow", 16) + "Fleet overview";
+  }
+  setInterval(checkAges, 15000);
+  document.addEventListener("visibilitychange", () => {
+    checkAges();
+    const secs = dashboardInterval();
+    if (
+      !document.hidden &&
+      secs &&
+      (!data || Date.now() - refreshAnchor() >= secs * 1000)
+    )
+      refresh();
+    else if (!pending) schedule();
+  });
+  // A new address differs only in its fragment, so the browser does not load the page again.
+  globalThis.addEventListener?.("hashchange", () => takeKey() && refresh());
+  refresh();
+}

@@ -115,6 +115,19 @@ def record(path, snapshot, retention_days=None):
             )
 
 
+def record_live(path, snapshot, retention_days=None):
+    """Keep write failures and timing on the live response, outside the stored row."""
+    started = time.monotonic()
+    try:
+        record(path, snapshot, retention_days)
+    except (OSError, sqlite3.Error) as exc:
+        snapshot["unsaved"] = True
+        return exc
+    snapshot.setdefault("collection", {})["commitMs"] = round(
+        1000 * (time.monotonic() - started), 2
+    )
+
+
 @dataclass
 class ReadingStats:
     count: int = 0
@@ -388,6 +401,10 @@ class IdleRun:
     samples: int = 1
     sustained: bool = False
     pending: dict = field(default_factory=dict)
+    first_stamps: dict = field(init=False)
+
+    def __post_init__(self):
+        self.first_stamps = self.stamps
 
     def continues(self, ts, devices, stamps, samples):
         if self.devices != devices or self.stamps.keys() != stamps.keys():
@@ -407,12 +424,23 @@ class IdleRun:
         self.samples += samples
         self.last = ts
         self.stamps = stamps
-        if self.samples >= IDLE_MINUTES + 1 and ts - self.start >= IDLE_SECONDS:
+        if (
+            self.samples >= IDLE_MINUTES + 1
+            and ts - self.start >= IDLE_SECONDS
+            and all(at - self.first_stamps[gpu] >= IDLE_SECONDS for gpu, at in stamps.items())
+        ):
             self.sustained = True
             for identity, idle in self.pending.items():
                 users[identity].idle += idle
             self.pending.clear()
         return True
+
+    def current(self, now):
+        return (
+            self.sustained
+            and now - self.last <= SAMPLE_GAP
+            and all(now - at <= SAMPLE_GAP for at in self.stamps.values())
+        )
 
 
 @dataclass
@@ -477,7 +505,7 @@ class PodHistory:
             expectedSamples=expected,
             utilPct=mean(self.util, 100),
             memoryGiB=mean(self.memory, 1 / 2**30),
-            sustained=bool(self.run and self.run.sustained and now - self.run.last <= SAMPLE_GAP),
+            sustained=bool(self.run and self.run.current(now)),
         )
 
 
@@ -686,7 +714,8 @@ def _window(path, cluster, minutes, now, *, full, columns=CHART_KEYS, readonly=F
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "samples" not in tables:
             return [], []
-        lower = math.ceil(start - IDLE_SECONDS - MINUTE) if full else start
+        # Replay enough time for 16 confirmed readings even if they arrive 90 seconds apart.
+        lower = math.ceil(start - IDLE_MINUTES * SAMPLE_GAP) if full else start
         after = _prior(db, cluster, lower) if full else lower
         try:
             if "rollups" not in tables:

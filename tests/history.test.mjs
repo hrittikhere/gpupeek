@@ -7,7 +7,7 @@ const script = (name) =>
   readFileSync(new URL("../gpupeek/static/" + name, import.meta.url), "utf8");
 const app = script("app.js");
 
-function harness() {
+function harness(fleetDetail = false) {
   const elements = new Map();
   const requests = [];
   const saved = [];
@@ -50,7 +50,7 @@ function harness() {
             ...value.matchAll(/class="trend" data-key="(\w+)"/g),
           ].map(([, key]) => {
             const parts = new Map(
-              ["b", "small", "line", "svg"].map((tag) => [tag, element()]),
+              ["b", "small", ".historyCursor", "svg"].map((tag) => [tag, element()]),
             );
             return { key, querySelector: (tag) => parts.get(tag) };
           });
@@ -69,7 +69,11 @@ function harness() {
   const window = {};
   const context = vm.createContext({
     window,
-    document: { getElementById: get, createElement: () => ({ click() {} }) },
+    document: {
+      documentElement: { dataset: { fleetDetail: String(fleetDetail) } },
+      getElementById: get,
+      createElement: () => ({ click() {} }),
+    },
     $: get,
     Blob: class {
       constructor(parts) {
@@ -133,6 +137,17 @@ const sample = (ts, utilPct, more = {}) => ({
   ...more,
 });
 
+test("fleet history and compact charts resolve under the selected context", async () => {
+  for (const [direct, route] of [[false, "history"], [true, "charts"]]) {
+    const page = harness(true);
+    const pending = page.open(direct);
+    const endpoint = new URL(page.requests[0].path, "http://localhost:8765/cluster/7/");
+    assert.equal(endpoint.pathname, "/cluster/7/" + route);
+    page.requests[0].respond({ enabled: false });
+    await pending;
+  }
+});
+
 test("disabled history hides the section and an empty report explains how samples appear", async () => {
   const page = harness();
   const pending = page.open();
@@ -171,14 +186,55 @@ test("history plots break at missing telemetry and scrubbing shows unknown cover
     .split('data-key="utilPct"')[1]
     .split('data-key="memoryPct"')[0];
   assert.equal([...utilization.matchAll(/<polyline/g)].length, 2);
+  assert.match(utilization, /class="historyGap"/);
   const card = charts.children.find((c) => c.key === "utilPct");
   assert.equal(card.querySelector("b").textContent, "30.0%");
   const slider = page.get("sampleIndex");
   assert.equal(slider.max, 4);
+  const minuteLabel = new Date(900000).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  assert.equal(page.get("sampleTime").textContent, minuteLabel);
+  assert.equal(slider.attributes.get("aria-valuetext"), minuteLabel);
   slider.value = 2;
   slider.oninput();
   assert.equal(card.querySelector("b").textContent, "—");
   assert.equal(card.querySelector("small").textContent, "0/4 GPUs");
+});
+
+test("sub-minute readings have distinct scrubber labels and exact CSV timestamps", async () => {
+  const page = harness();
+  const pending = page.open();
+  const timestamps = [840, 855, 875, 905];
+  page.requests[0].respond(report({
+    now: 905,
+    series: timestamps.map((ts, i) => sample(ts, i * 10)),
+    idle: [{
+      pod: "training-1", node: "worker-1", count: 2,
+      validSamples: 2, expectedSamples: 3,
+    }],
+  }));
+  await pending;
+  const slider = page.get("sampleIndex");
+  const sampleTime = page.get("sampleTime");
+  const iso = timestamps.map((ts) => new Date(ts * 1000).toISOString());
+  const labels = timestamps.map((ts, i) => {
+    slider.value = i;
+    slider.oninput();
+    assert.equal(sampleTime.dateTime, iso[i]);
+    assert.equal(slider.attributes.get("aria-valuetext"), sampleTime.textContent);
+    return sampleTime.textContent;
+  });
+  assert.equal(new Set(labels).size, timestamps.length);
+  assert.match(page.get("reservations").innerHTML, /data-label="Minutes covered">2 \/ 3</);
+  assert.match(page.get("historyBody").innerHTML, /Multiple samples in the same minute count once/);
+  page.get("readingsCsv").onclick();
+  const [, ...rows] = page.saved[0].trimEnd().split("\r\n");
+  assert.deepEqual(rows.map((row) => row.split(",").slice(0, 2)), iso.map(
+    (stamp, i) => [stamp, String(timestamps[i])],
+  ));
 });
 
 test("history escapes submitters, sources, pod names and nodes", async () => {
