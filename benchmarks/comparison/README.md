@@ -37,9 +37,23 @@ Each response passed exact checks on 2,048 values keyed by timestamp, device and
 
 Logical file sizes cover different content. SQLite includes compressed workload snapshots, summaries and indexes. Prometheus stores four series per GPU plus three aggregate series in 14 backfilled blocks including indexes and metadata. Counts matched 2,996,511 and 5,990,971 samples respectively. The sizes exclude WAL, active head, Grafana state and input files. This is a short static fixture with no churn or missing samples. Long-term storage, ingestion throughput and the marginal cost of recording rules remain unmeasured. GPUpeek write timings cover history.record only.
 
+## What if a GPU stops reporting?
+
+The [missing-device test](gaps.py) backfills three fictional one-minute samples for two GPUs. One device is absent at the middle timestamp. All methods agreed before and after the gap. These are the [values in the middle](gaps.json).
+
+| Method | Reporting GPUs | Mean utilization | VRAM occupancy | Total power |
+|---|---:|---:|---:|---:|
+| GPUpeek | 1 | 40% | 30% | 140 W |
+| Grafana and Prometheus with default instant selectors | 2 | 57.5% | 55% | 440 W |
+| Grafana and Prometheus with `last_over_time(metric[60s])` | 1 | 40% | 30% | 140 W |
+
+This backfill contains no stale markers. The default selector reused an earlier sample. Live scrapes can mark missing series stale, which changes that behavior. [Prometheus lookback and staleness](https://prometheus.io/docs/prometheus/latest/querying/basics/#staleness)
+
+The bounded query selects the most recent value within each aligned interval. Inspect scrape jitter and show the reporting device count alongside totals before choosing a range for live queries. This is a separate correctness check. The latency fixtures above have full coverage. [Prometheus range functions](https://prometheus.io/docs/prometheus/latest/querying/functions/#aggregation_over_time)
+
 ## Separate collector check
 
-The local fleet scheduler ran with background inventory watches enabled at both intervals. A private kubeconfig pointed kubectl at one loopback Kubernetes fixture with 11 nodes and 44 GPUs. Two scheduled readings per run were exactly 60 and 30 seconds apart respectively. Each verified all GPUs, applied a node watch update, and required two lists, two watches and 22 exporter requests per run. First and repeat collection durations were 98.67 and 10.24 ms at 60 s, and 108.10 and 10.19 ms at 30 s. These are individual observations. No renewal occurred. This check cannot establish sustained coverage, production latency or a collection advantage over Prometheus.
+The local fleet scheduler ran with background inventory watches enabled at both intervals. A private kubeconfig pointed kubectl at one loopback Kubernetes fixture with 11 nodes and 44 GPUs. Two scheduled readings per run were exactly 60 and 30 seconds apart respectively. Each verified all GPUs, applied a node watch update, and required two lists, two watches and 22 exporter requests per run. First and repeat collection durations were 164.30 and 17.91 ms at 60 s, and 149.39 and 11.44 ms at 30 s. These are individual observations. No renewal occurred. This check cannot establish sustained coverage, production latency or a collection advantage over Prometheus.
 
 ## How to interpret the comparison
 
@@ -52,9 +66,9 @@ The local fleet scheduler ran with background inventory watches enabled at both 
 
 To check the published numbers from a clean checkout, run `cd benchmarks/comparison && python3 -B figures.py` in a subshell. This audits the saved durations and regenerates the CSV and SVG using only the Python standard library.
 
-**Full rerun prerequisite.** This draft captures results from the pending fleet and background-watch implementation. The base branch at 3b7f858 lacks that implementation and the synthetic helpers in `benchmarks/fleet.py` and `benchmarks/sampler.py`. Use a checkout containing those changes for the commands below. The source hash check stops the run on a mismatch.
+To check the missing-device fixture without starting services, run `PYTHONPATH="$PWD" python3 benchmarks/comparison/gaps.py --gpupeek-only` from the repository root. The full sequence below also verifies the selectors through Prometheus and Grafana.
 
-Run from the repository root with the local GPUpeek working tree, Python 3.10+ without optimization, kubectl, and standalone distributions. This run used Apple M5, macOS 27.3 arm64, Python 3.14.7, SQLite 3.53.4, Prometheus and promtool 3.17.0, Grafana OSS 13.4.1. The checkout included local edits beyond e351e83. [Source hashes](source.sha256) cover the query code and the fleet scheduler used for the collector check. We repeated the collector check after adding scheduler counters. The stored-data tests bypass the scheduler. Allow 2 GiB of scratch space beyond the distributions. The commands leave fresh results in WORK.
+Run from the repository root with the local GPUpeek working tree, Python 3.10+ without optimization, kubectl, and standalone distributions. This run used Apple M5, macOS 27.3 arm64, Python 3.14.7, SQLite 3.53.4, Prometheus and promtool 3.17.0, Grafana OSS 13.4.1. The checkout included local edits beyond e351e83. [Source hashes](source.sha256) cover the query code and the fleet scheduler used for the collector check. We repeated the collector check after adding scheduler counters and renewal diagnostics. The stored-data tests bypass the scheduler. Allow 2 GiB of scratch space beyond the distributions. The commands leave fresh results in WORK.
 
 ```sh
 set -e
@@ -76,5 +90,6 @@ for step in 60 30; do
   )
 done
 python3 "$SCRIPTS/watch_check.py"
+python3 "$SCRIPTS/gaps.py" > gaps.json
 python3 "$SCRIPTS/figures.py"
 ```

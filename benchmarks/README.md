@@ -2,7 +2,7 @@
 
 ## Compare GPUpeek with Prometheus and Grafana
 
-The [current comparison](https://github.com/hrittikhere/gpupeek/blob/1455641e8c45baaa939b3da21584c07f54d063df/benchmarks/comparison/README.md) tests the same 512 synthetic GPUs at 30- and 60-second intervals. It covers instant reads, charts, full history, five concurrent readers, storage and a separate 44-GPU collector check. Follow the [reproduction steps](https://github.com/hrittikhere/gpupeek/blob/1455641e8c45baaa939b3da21584c07f54d063df/benchmarks/comparison/README.md#reproduce) to run both cadences or audit the saved timings. The [v0.3.0 results](#reproduce-the-gpupeek-v030-measurements) use the earlier one-minute fixture.
+The [current comparison](comparison/README.md) tests the same 512 synthetic GPUs at 30- and 60-second intervals. It covers instant reads, charts, full history, five concurrent readers, storage and a separate 44-GPU collector check. Follow the [reproduction steps](comparison/README.md#reproduce) to run both cadences or audit the saved timings. The [v0.3.0 results](#reproduce-the-gpupeek-v030-measurements) use the earlier one-minute fixture.
 
 ## Collection and dashboard load
 

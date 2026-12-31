@@ -6,6 +6,7 @@ import os
 import subprocess
 import threading
 import time
+from collections import Counter
 from urllib.parse import urlencode
 
 from . import cluster
@@ -60,6 +61,18 @@ class Resource:
         self.timer = None
         self.changed = None
         self.renewals = self.renewal_failures = 0
+        self._failure_reasons = Counter()
+
+    @property
+    def renewal_failure_reasons(self):
+        """Return a detached snapshot of fixed labels, never kubectl or event text."""
+        with self.lock:
+            return dict(self._failure_reasons)
+
+    def _failed_renewal(self, reason):
+        # All updates run under self.lock, including timer and admission failures.
+        self.renewal_failures += 1
+        self._failure_reasons[reason] += 1
 
     def apply(self, rows, item, deleted=False):
         meta = item["metadata"]
@@ -164,7 +177,7 @@ class Resource:
                 self.timer = timer
             except (OSError, RuntimeError):
                 # The stream itself remains valid. Relist normally at expiry.
-                self.renewal_failures += 1
+                self._failed_renewal("timerError")
 
     def read(self):
         # A healthy watch is readable even when its replacement list is slow.
@@ -196,16 +209,19 @@ class Resource:
                 if previous is not self.process or not self.valid():
                     return
                 if not _RENEWALS.acquire(blocking=False):
-                    self.renewal_failures += 1
+                    self._failed_renewal("slotBusy")
                     return
                 self.changed = set()
             promoted = False
+            reason = "listError"
             try:
                 rows, version = self._list(previous)
                 with self.lock:
                     if not version or previous is not self.process or not self.valid():
                         return
                     started = time.monotonic()
+                    reason = "watchError"
+                    self._pending_error = False
                     self.pending = self._open(version, rows)
                 # The candidate consumes events into its private list. Reject early
                 # EOFs and API errors while the original stream still serves reads.
@@ -214,10 +230,12 @@ class Resource:
                     if previous is not self.process or not self.valid():
                         return
                     if self.pending is None or self.pending.poll() is not None:
+                        reason = "watchError" if self._pending_error else "earlyExit"
                         return
                     # resourceVersion is opaque. If the old stream saw changes
                     # that the new list misses, never roll the inventory back.
                     if any(self.rows.get(k) != rows.get(k) for k in self.changed):
+                        reason = "conflict"
                         return
                     self._install(self.pending, rows, started)
                     self.pending = None
@@ -238,18 +256,22 @@ class Resource:
                     self.changed = None
                     discarded, self.pending = self.pending, None
                     if not promoted and not self.closed:
-                        self.renewal_failures += 1
+                        if previous is not self.process or not self.valid():
+                            reason = "sourceInvalid"
+                        self._failed_renewal(reason)
                 _RENEWALS.release()
                 self._terminate(discarded)
 
     def consume(self, proc, rows):
         start = time.monotonic()
+        stream_error = False
         try:
             with proc.stdout as stream:
                 for line in stream:
                     event = json.loads(line)
                     action = event["type"]
                     if action not in ("ADDED", "MODIFIED", "DELETED", "BOOKMARK"):
+                        stream_error = True
                         break
                     with self.lock:
                         if proc is not self.process and proc is not self.pending:
@@ -261,10 +283,11 @@ class Resource:
                         if proc is self.process:
                             self.last_event = time.time()
         except (ValueError, KeyError, TypeError, OSError):
-            pass
+            stream_error = True
         finally:
             with self.lock:
                 if proc is self.pending:
+                    self._pending_error = stream_error
                     self.pending = None
                     self._terminate(proc)
                 elif proc is self.process:

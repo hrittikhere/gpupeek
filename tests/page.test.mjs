@@ -315,8 +315,14 @@ test("a failed refresh keeps the last reading and says so", async () => {
   assert.match(page.alert.textContent, /^Refresh failed/);
   assert.match(page.sync.innerHTML, /Last read/);
   assert.equal(count(page.nodes.innerHTML, "data-node="), 6);
+  assert.equal(page.finder.hidden, true);
+  assert.equal(page.copyScheduler.disabled, true);
+  await page.copyScheduler.onclick();
+  assert.equal(page.copied, undefined);
   await page.refresh(reading());
   assert.equal(page.alert.textContent, "");
+  assert.equal(page.finder.hidden, false);
+  assert.equal(page.copyScheduler.disabled, false);
 });
 
 test("a reading is as old as the refresh that brought it", async () => {
@@ -334,6 +340,47 @@ test("a reading is as old as the refresh that brought it", async () => {
   asleep.now += 8 * 3600_000; // The computer sleeps in the middle of a refresh.
   await asleep.answer(reading(null, 1));
   assert.match(asleep.sync.innerHTML, /Last read/);
+});
+
+test("slow inventory and a different browser clock do not age exporter telemetry early", async () => {
+  const serverNow = Date.parse(demo.time) - 3600_000;
+  for (const mode of [undefined, "fleetDetail"]) {
+    const snapshot = reading((data, node) => {
+      data.time = new Date(serverNow - 10000).toISOString();
+      data.headers = {
+        "Date": new Date(serverNow).toUTCString(),
+        "X-GPUpeek-Age": "35",
+      };
+      node("worker-01").devices[0].sampleAt = serverNow / 1000 - 75;
+      node("worker-01").readAt = serverNow / 1000 - 5;
+      const health = {
+        interval: 30,
+        gpuCount: 4,
+        deviceCount: 4,
+        maxTempC: 65,
+        temperatureCount: 4,
+        telemetryExpiresAt: serverNow / 1000 + 15,
+        collection: { inventoryMs: 25000 },
+      };
+      if (mode)
+        data.fleet = fleetRow(0, data.cluster, {
+          ...health,
+          lastSuccessAt: serverNow / 1000,
+          ageSeconds: 35,
+        });
+      else data.health = health;
+    });
+    const page = await dashboardAt({ mode, pathname: mode ? "/cluster/0/" : "/" }, snapshot);
+    const panel = mode ? page.fleetHealth : page.sampleHealthBody;
+    page.toggle("worker-01");
+    assert.match(page.row("worker-01"), /Exporter read 5 s ago/);
+    assert.match(panel.textContent, /Peak temperature 65 °C/);
+    assert.doesNotMatch(panel.textContent, /Telemetry expired/);
+    page.now += 16000;
+    page.tick();
+    assert.match(panel.textContent, /Telemetry expired/);
+    assert.match(page.sync.textContent, /Sampled|Updated/);
+  }
 });
 
 test("refresh by timer and on return to the tab, one at a time", async () => {
@@ -1235,6 +1282,25 @@ test("timestamped health stops reporting between polls on both dashboards", asyn
   assert.match(single.sampleHealthState.textContent, /Telemetry expired/);
   assert.doesNotMatch(single.sampleHealthBody.textContent, /25\.0%/);
   assert.equal(single.asked.length, 1);
+});
+
+test("renewal reasons show only recognized resources, labels and positive counts", async () => {
+  const page = await dashboard(reading((data) => {
+    data.health = {
+      metricsDisabled: true,
+      collection: { backgroundWatch: {
+        lists: 7, renewals: 1, failures: 4,
+        failureReasons: {
+          nodes: { conflict: 3, earlyExit: 0, privateKey: 10 },
+          pods: { listError: 1, slotBusy: "<private>" },
+          privateResource: { listError: 1 },
+        },
+      } },
+    };
+  }));
+  assert.match(page.sampleHealthBody.textContent, /Nodes · conflicting updates · 3/);
+  assert.match(page.sampleHealthBody.textContent, /Pods · list failed · 1/);
+  assert.doesNotMatch(page.sampleHealthBody.innerHTML, /private|closed early|workers busy/);
 });
 
 test("the single dashboard follows a fast sampler and preserves explicit refresh choices", async () => {

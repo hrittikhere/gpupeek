@@ -190,7 +190,7 @@ const warned = (n, d) => warnings(n)?.get(d.id)?.active;
 const hasWarning = (n) =>
   [...(warnings(n)?.values() ?? [])].some((d) => d.active);
 const safeCapacity = () =>
-  data.standalone || outOfDate()
+  data.standalone || data.inventoryFailed || outOfDate()
     ? []
     : gpuNodes().filter((n) => n.free > 0 && !n.stale && !hasWarning(n));
 const verifiedFree = (n) =>
@@ -495,7 +495,7 @@ function renderCapacity() {
     whole.length +
     " GPU nodes";
   // An old recording cannot say where a job fits now.
-  $("finder").hidden = !!(data.recorded || fleetDetail) && renderedStale;
+  $("finder").hidden = !!data.inventoryFailed || (!!(data.recorded || fleetDetail) && renderedStale);
   drawFinder();
 }
 let listedModels;
@@ -577,7 +577,7 @@ function elapsed(when, detailed = false) {
     " ago"
   );
 }
-// Anchor server timestamps to retrieval age, even on a computer with a different clock.
+// Translate server timestamps to the browser clock before calculating age.
 function ageAt(ts) {
   return elapsed(clockOffset + ts * 1000, true);
 }
@@ -1212,6 +1212,7 @@ async function refresh(byUser) {
         cache: "no-store",
         signal: AbortSignal.timeout(180000),
       });
+      const heardAt = Date.now();
       locked = res.status === 401;
       if (fleetDetail && res.status === 503) {
         const { fleet } = await res.json();
@@ -1254,10 +1255,15 @@ async function refresh(byUser) {
       const age = Number(next.fleet?.ageSeconds ?? res.headers?.get("X-GPUpeek-Age"));
       const stamp =
         Number.isFinite(age) && age > 0
-          ? Math.min(started, Date.now() - age * 1000)
+          ? Math.min(started, heardAt - age * 1000)
           : started;
       received = sameReading ? Math.min(received, stamp) : stamp;
-      clockOffset = received - Date.parse(next.time);
+      // Collection age begins before inventory, while the snapshot timestamp is
+      // assigned after inventory. Only use the HTTP clock to align exporter times.
+      const serverNow = Date.parse(res.headers?.get("Date") ?? "");
+      clockOffset = Number.isFinite(serverNow)
+        ? heardAt - serverNow
+        : received - Date.parse(next.time);
       findStrays(next);
       keepDevices(next, received);
       if (!next.partial) {
@@ -1289,8 +1295,11 @@ async function refresh(byUser) {
     error = true;
     if (data?.partial) dropPartial();
     else if (!answered && data) {
+      // No new inventory arrived. Keep the last reading for inspection, but
+      // do not suggest placement from it, even in scheduler-only mode.
       data = {
         ...data,
+        inventoryFailed: true,
         nodes: data.nodes.map((n) => ({
           ...n,
           verified: false,

@@ -131,7 +131,7 @@ The [30-second collector](#collect-more-frequently) doubles the number of observ
 | 60 seconds | 1,441 | 1.694 / 1.972 | 2.712 / 4.402 | 48.082 / 49.432 |
 | 30 seconds | 2,881 | 2.742 / 2.844 | 3.931 / 4.068 | 84.427 / 86.284 |
 
-Cells show **median / p95 in milliseconds** over 21 warm localhost requests per method. Each result was checked against the expected values and timestamps. The test measures reads of stored data and excludes collection, rule evaluation and rendering. See the [comparison, raw timings and reproduction steps](https://github.com/hrittikhere/gpupeek/blob/1455641e8c45baaa939b3da21584c07f54d063df/benchmarks/comparison/README.md) for concurrent reads, latest readings and storage costs.
+Cells show **median / p95 in milliseconds** over 21 warm localhost requests per method. Each result was checked against the expected values and timestamps. The test measures reads of stored data and excludes collection, rule evaluation and rendering. See the [comparison, raw timings and reproduction steps](benchmarks/comparison/README.md) for concurrent reads, latest readings and storage costs.
 
 The [collection and routing tests](benchmarks/SCALING.md) separately cover 40–90 GPUs in one context, 44–90 simulated contexts and bursts of 16 dashboard readers. Across 90 healthy simulated contexts, two pools completed 270 of 270 scheduled refreshes at 60 seconds. At 30 seconds two pools missed 41 of 540 starts. Three pools completed all 540.
 
@@ -297,6 +297,8 @@ python3 -m gpupeek --fleet training inference --background-watch --sample-second
 ```
 
 `--background-watch` includes `--watch` and needs the same permissions. GPUpeek starts a replacement list and watch before a healthy stream expires. It keeps servicing reads from the valid stream, checks concurrent changes, and switches to the replacement under a lock. A disconnect, quiet stream or failed renewal falls back to fresh lists when needed. Up to eight background renewals can run across a process. Collection health shows cumulative list, renewal and failure counts for each context.
+
+The optional `collection.backgroundWatch.failureReasons` counters separate node and pod renewals. They distinguish busy workers, list or watch failures, an invalid old stream, early exit of a replacement, conflicting updates and a timer failure. A failed renewal can leave the current reading fully usable. Check inventory latency and coverage on the next sample. The counters exclude command output and resource identifiers.
 
 Halving the interval roughly doubles exporter traffic and local samples. Source updates can be slower than collection. Check the [cadence test and scaling guidance](benchmarks/SCALING.md) and inspect per-context coverage before expanding.
 

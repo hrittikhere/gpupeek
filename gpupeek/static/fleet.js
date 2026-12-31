@@ -460,7 +460,20 @@
     const watch = row.collection?.backgroundWatch;
     if (!watch) return "";
     const label = recorded ? "Background watch totals at capture" : "Background watch totals";
-    return `<p class="sub">${label} · ${countLabel(watch.lists, "list")} · ${countLabel(watch.renewals, "renewal")} · ${countLabel(watch.failures, "failure")}</p>`;
+    const reasons = {
+      slotBusy: "renewal workers busy", listError: "list failed", watchError: "watch failed",
+      sourceInvalid: "old stream invalid", earlyExit: "replacement closed early",
+      conflict: "conflicting updates", timerError: "timer failed",
+    };
+    const breakdown = ["nodes", "pods"].flatMap(resource =>
+      Object.entries(reasons).flatMap(([code, title]) => {
+        const n = watch.failureReasons?.[resource]?.[code];
+        if (!Number.isSafeInteger(n) || n <= 0) return [];
+        return [`<li>${resource === "nodes" ? "Nodes" : "Pods"} · ${title} · ${display(n)}</li>`];
+      })
+    );
+    return `<p class="sub">${label} · ${countLabel(watch.lists, "list")} · ${countLabel(watch.renewals, "renewal")} · ${countLabel(watch.failures, "failure")}</p>
+      ${breakdown.length ? `<ul class="sub" aria-label="Watch renewal failures">${breakdown.join("")}</ul>` : ""}`;
   }
   function expiresBy(row, now) {
     return Number.isFinite(row.telemetryExpiresAt) && now >= row.telemetryExpiresAt;

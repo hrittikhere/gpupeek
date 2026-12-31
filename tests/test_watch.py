@@ -184,6 +184,7 @@ class Background(unittest.TestCase):
         options = SimpleNamespace(context="test", exporter_namespace=None, user_keys=[])
         inventory = stack.enter_context(watch.Inventory(options, background=True))
         self.assertTrue(all(source.background for source in inventory.sources))
+        self.nodes = inventory.sources[0]
         self.source = inventory.sources[1]
         self.old, self.new = Stream(), Stream()
         self.read = stack.enter_context(patch.object(cluster, "read", return_value=listing(pod())))
@@ -238,6 +239,7 @@ class Background(unittest.TestCase):
         self.assertEqual(self.gpus(), 3)
         self.assertEqual(self.source.renewals, 1)
         self.assertEqual(self.source.renewal_failures, 0)
+        self.assertEqual(self.source.renewal_failure_reasons, {})
         timer = self.source.timer
         self.source.close()
         timer.join(1)
@@ -251,6 +253,7 @@ class Background(unittest.TestCase):
         self.assertEqual(self.gpus(), 4)
         self.assertIs(self.source.process, self.old.proc)
         self.assertEqual(self.source.renewal_failures, 1)
+        self.assertEqual(self.source.renewal_failure_reasons, {"conflict": 1})
         self.assertEqual(self.source.renewals, 0)
         self.assertTrue(self.new.closed.wait(2))
         self.new.proc.terminate.assert_called_once()
@@ -261,6 +264,7 @@ class Background(unittest.TestCase):
         self.old.update("MODIFIED", pod(gpu="3"))
         self.assertEqual(self.gpus(), 3)
         self.assertEqual(self.source.renewal_failures, 1)
+        self.assertEqual(self.source.renewal_failure_reasons, {"listError": 1})
         self.assertEqual(self.source.lists, 2)
         self.read.side_effect = None
         self.source.expires = time.monotonic() - 1
@@ -275,7 +279,60 @@ class Background(unittest.TestCase):
             self.renew()
         self.assertIs(self.source.process, self.old.proc)
         self.assertEqual(self.source.renewal_failures, 1)
+        self.assertEqual(self.source.renewal_failure_reasons, {"watchError": 1})
         self.assertTrue(self.new.closed.is_set())
+
+    def test_candidate_eof_is_distinct_from_a_watch_error(self):
+        self.new.messages.put(None)
+        with patch.object(watch, "time", wraps=time) as clock:
+            clock.sleep.side_effect = lambda _: self.new.terminated.wait(2)
+            self.renew()
+        self.assertIs(self.source.process, self.old.proc)
+        self.assertEqual(self.source.renewal_failure_reasons, {"earlyExit": 1})
+        self.assertEqual(self.source.renewal_failures, 1)
+
+    def test_timer_failure_does_not_invalidate_new_stream(self):
+        with patch.object(threading.Timer, "start", side_effect=RuntimeError("thread limit")):
+            self.renew()
+        self.assertIs(self.source.process, self.new.proc)
+        self.assertEqual(self.source.renewal_failure_reasons, {"timerError": 1})
+        self.assertEqual(self.source.renewals, 1)
+        self.assertEqual(self.source.renewal_failures, 1)
+
+    def test_collector_reports_only_nonzero_counts_per_resource(self):
+        inventory = Mock(return_value=([], []), sources=[self.nodes, self.source])
+        options = SimpleNamespace(
+            context="test",
+            inventory=inventory,
+            background_watch=True,
+            no_metrics=True,
+            exporter_namespace=None,
+            audit_log=None,
+            user_keys=[],
+        )
+
+        def diagnostics():
+            (reading,) = cluster.collect(options)
+            return reading["collection"]["backgroundWatch"]
+
+        self.assertEqual(diagnostics(), {"lists": 1, "renewals": 0, "failures": 0})
+        self.start.side_effect = OSError("private-token")
+        self.renew()
+        with self.nodes.lock:
+            self.nodes._failed_renewal("slotBusy")
+        first = diagnostics()
+        self.assertEqual(first["failures"], 2)
+        self.assertEqual(
+            first["failureReasons"], {"nodes": {"slotBusy": 1}, "pods": {"watchError": 1}}
+        )
+        self.assertNotIn("private-token", json.dumps(first))
+        self.renew()
+        self.assertEqual(first["failureReasons"]["pods"], {"watchError": 1})
+        second = diagnostics()
+        self.assertEqual(second["failures"], 3)
+        self.assertEqual(second["failureReasons"]["pods"], {"watchError": 2})
+        inventory.sources = [SimpleNamespace(lists=3, renewals=1, renewal_failures=1)]
+        self.assertEqual(diagnostics(), {"lists": 3, "renewals": 1, "failures": 1})
 
     def test_candidate_applies_events_privately_until_atomic_handoff(self):
         def during_startup(_):
@@ -293,6 +350,7 @@ class Background(unittest.TestCase):
             self.renew()
         self.assertIs(self.source.process, self.old.proc)
         self.assertEqual(self.source.renewal_failures, 1)
+        self.assertEqual(self.source.renewal_failure_reasons, {"slotBusy": 1})
         self.assertEqual(self.source.lists, 1)
         self.read.assert_called_once()
 
@@ -305,6 +363,7 @@ class Background(unittest.TestCase):
         self.assertEqual(self.gpus(), 1)
         self.assertEqual(self.source.lists, 3)
         self.assertEqual(self.source.renewals, 0)
+        self.assertEqual(self.source.renewal_failure_reasons, {"sourceInvalid": 1})
 
     def test_quiet_watch_cannot_be_reused_or_renewed(self):
         self.source.last_event -= 126
@@ -319,6 +378,7 @@ class Background(unittest.TestCase):
         with self.slow_renewal(page):
             self.source.close()
         self.assertEqual(self.read.call_count, 2)
+        self.assertEqual(self.source.renewal_failure_reasons, {})
         self.start.assert_called_once()
         self.assertTrue(self.old.closed.wait(2))
         with self.assertRaises(RuntimeError):

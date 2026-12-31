@@ -147,6 +147,15 @@ class Soak(unittest.TestCase):
         self.assertIn("2 of 2 scheduled 30-second slots", text)
         self.assertIn("2 stream replacements", text)
         self.assertIn("1 of 1 pairs", text)
+        report["backgroundWatch"].update(failures=1)
+        self.assertIn("did not record renewal failure reasons", analysis["render"](report, rows))
+        report["backgroundWatch"]["failureReasons"] = {
+            "pods": {"earlyExit": 1, "privateError": 1},
+            "privateResource": {"listError": 1},
+        }
+        diagnosis = analysis["render"](report, rows)
+        self.assertIn("pods · `earlyExit` · 1", diagnosis)
+        self.assertNotIn("private", diagnosis)
 
     def test_missing_slots_and_failed_collections_break_loss_runs(self):
         def row(slot, count):

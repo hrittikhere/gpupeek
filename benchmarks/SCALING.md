@@ -137,7 +137,7 @@ The [24-hour SQLite test](results/history-cadence.json) used 44 fictional GPUs. 
 | 60 seconds | 1,441 | 3,112,960 | 0.684 ms | 0.801 ms | 25.167 ms |
 | 30 seconds | 2,881 | 6,250,496 | 0.695 ms | 1.181 ms | 44.794 ms |
 
-For a separate HTTP comparison with Prometheus and Grafana, see the [512-GPU fixture at both intervals](https://github.com/hrittikhere/gpupeek/blob/1455641e8c45baaa939b3da21584c07f54d063df/benchmarks/comparison/README.md). Both fixtures use synthetic data. The workload size and the timed portions of the request differ.
+For a separate HTTP comparison with Prometheus and Grafana, see the [512-GPU fixture at both intervals](comparison/README.md). Both fixtures use synthetic data. The workload size and the timed portions of the request differ.
 
 ### Can 90 contexts refresh every 30 seconds?
 

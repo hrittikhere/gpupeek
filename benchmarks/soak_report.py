@@ -259,6 +259,22 @@ def render(progress, rows):
                 f"{bg['failures']} renewal attempts failed. Node and pod streams count separately.",
             ]
         )
+        reasons = bg.get("failureReasons", {})
+        for key in ("nodes", "pods"):
+            for cause in (
+                "slotBusy",
+                "listError",
+                "watchError",
+                "sourceInvalid",
+                "earlyExit",
+                "conflict",
+                "timerError",
+            ):
+                n = reasons.get(key, {}).get(cause)
+                if type(n) is int and n > 0:
+                    lines.append(f"- {key} · `{cause}` · {n:,}")
+        if bg.get("failures") and not reasons:
+            lines.append("This trial did not record renewal failure reasons.")
     outcome = progress["exporterOutcomes"]
     lines.extend(
         [

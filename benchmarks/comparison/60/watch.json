@@ -4,16 +4,16 @@
   "first": {
     "completed_contexts": 1,
     "verified_gpus": 44,
-    "median_inventory_ms": 39.48,
-    "median_gateway_ms": 53.77,
-    "median_duration_ms": 98.67
+    "median_inventory_ms": 55.62,
+    "median_gateway_ms": 96.61,
+    "median_duration_ms": 164.3
   },
   "repeat": {
     "completed_contexts": 1,
     "verified_gpus": 44,
-    "median_inventory_ms": 0.61,
-    "median_gateway_ms": 0.37,
-    "median_duration_ms": 10.24
+    "median_inventory_ms": 0.76,
+    "median_gateway_ms": 0.54,
+    "median_duration_ms": 17.91
   },
   "requests": {
     "lists": 2,

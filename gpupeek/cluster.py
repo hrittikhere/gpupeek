@@ -664,9 +664,19 @@ def collect(options):
                 )
                 if getattr(options, "background_watch", False) and options.inventory:
                     sources = options.inventory.sources
-                    reading["collection"]["backgroundWatch"] = dict(
+                    background = dict(
                         lists=sum(source.lists for source in sources),
                         renewals=sum(source.renewals for source in sources),
-                        failures=sum(source.renewal_failures for source in sources),
+                        failures=0,
                     )
+                    for source in sources:
+                        # Derive the total from the same snapshot as the breakdown.
+                        reasons = getattr(source, "renewal_failure_reasons", None)
+                        if reasons is None:
+                            background["failures"] += source.renewal_failures
+                        elif reasons:
+                            background["failures"] += sum(reasons.values())
+                            if source.kind in ("nodes", "pods"):
+                                background.setdefault("failureReasons", {})[source.kind] = reasons
+                    reading["collection"]["backgroundWatch"] = background
             yield reading
