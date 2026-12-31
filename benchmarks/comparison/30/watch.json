@@ -1,0 +1,28 @@
+{
+  "step_seconds": 30,
+  "timestamp_gap_seconds": 30.0,
+  "first": {
+    "completed_contexts": 1,
+    "verified_gpus": 44,
+    "median_inventory_ms": 36.08,
+    "median_gateway_ms": 67.55,
+    "median_duration_ms": 108.1
+  },
+  "repeat": {
+    "completed_contexts": 1,
+    "verified_gpus": 44,
+    "median_inventory_ms": 0.64,
+    "median_gateway_ms": 0.34,
+    "median_duration_ms": 10.19
+  },
+  "requests": {
+    "lists": 2,
+    "watches": 2,
+    "metrics": 22
+  },
+  "background": {
+    "lists": 2,
+    "renewals": 0,
+    "failures": 0
+  }
+}

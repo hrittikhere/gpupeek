@@ -1,0 +1,18 @@
+{
+  "step_seconds": 60,
+  "start": 1798616400,
+  "end": 1798704000,
+  "nodes": 64,
+  "gpus": 512,
+  "samples": 1461,
+  "shared_raw_sha256": "de3f7edb0d47d9240e064792a3d3956512ebde7ab5e2a93e0cb342d4891ce741",
+  "record_median_ms": 1.731,
+  "record_p95_ms": 2.008,
+  "sqlite_bytes": 18833408,
+  "python": "3.14.7",
+  "sqlite": "3.53.4",
+  "platform": "macOS-27.3-arm64-arm-64bit-Mach-O",
+  "blocks": 14,
+  "tsdb_samples": 2996511,
+  "tsdb_bytes": 6600057
+}

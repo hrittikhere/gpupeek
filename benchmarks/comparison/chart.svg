@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="370" viewBox="0 0 860 370">
+<rect width="100%" height="100%" fill="#f7fafc"/>
+<g font-family="Helvetica,Arial,sans-serif" fill="#16293a" font-size="16">
+<text x="25" y="36" font-size="22" font-weight="bold">24-hour chart query · median HTTP time</text>
+<text x="25" y="63">512 synthetic GPUs · one client · 21 warm reads · milliseconds, log scale</text>
+<path d="M290.0 90 v230" stroke="#d7dee6"/>
+<text x="290.0" y="346" text-anchor="middle">1</text>
+<path d="M363.7523489376754 90 v230" stroke="#d7dee6"/>
+<text x="363.7523489376754" y="346" text-anchor="middle">2</text>
+<path d="M461.2476510623246 90 v230" stroke="#d7dee6"/>
+<text x="461.2476510623246" y="346" text-anchor="middle">5</text>
+<path d="M535.0 90 v230" stroke="#d7dee6"/>
+<text x="535.0" y="346" text-anchor="middle">10</text>
+<path d="M608.7523489376754 90 v230" stroke="#d7dee6"/>
+<text x="608.7523489376754" y="346" text-anchor="middle">20</text>
+<path d="M706.2476510623246 90 v230" stroke="#d7dee6"/>
+<text x="706.2476510623246" y="346" text-anchor="middle">50</text>
+<path d="M780.0 90 v230" stroke="#d7dee6"/>
+<text x="780.0" y="346" text-anchor="middle">100</text>
+<text x="25" y="115">GPUpeek charts</text>
+<text x="224" y="115" fill="#156290">60 s</text>
+<path d="M290 110 H346.0837844686986" stroke="#156290" stroke-width="3"/>
+<circle cx="346.0837844686986" cy="110" r="6" fill="#156290"/>
+<text x="357.0837844686986" y="115" fill="#156290">1.694</text>
+<text x="25" y="195">Grafana · rule output</text>
+<text x="224" y="195" fill="#156290">60 s</text>
+<path d="M290 190 H396.1559728727813" stroke="#156290" stroke-width="3"/>
+<circle cx="396.1559728727813" cy="190" r="6" fill="#156290"/>
+<text x="407.1559728727813" y="195" fill="#156290">2.712</text>
+<text x="25" y="275">Grafana · raw PromQL</text>
+<text x="224" y="275" fill="#156290">60 s</text>
+<path d="M290 270 H702.0857184077367" stroke="#156290" stroke-width="3"/>
+<circle cx="702.0857184077367" cy="270" r="6" fill="#156290"/>
+<text x="713.0857184077367" y="275" fill="#156290">48.082</text>
+<text x="25" y="144">GPUpeek charts</text>
+<text x="224" y="144" fill="#a9420f">30 s</text>
+<path d="M290 139 H397.326525361106" stroke="#a9420f" stroke-width="3"/>
+<circle cx="397.326525361106" cy="139" r="6" fill="#a9420f"/>
+<text x="408.326525361106" y="144" fill="#a9420f">2.742</text>
+<text x="25" y="224">Grafana · rule output</text>
+<text x="224" y="224" fill="#a9420f">30 s</text>
+<path d="M290 219 H435.65324573592187" stroke="#a9420f" stroke-width="3"/>
+<circle cx="435.65324573592187" cy="219" r="6" fill="#a9420f"/>
+<text x="446.65324573592187" y="224" fill="#a9420f">3.931</text>
+<text x="25" y="304">Grafana · raw PromQL</text>
+<text x="224" y="304" fill="#a9420f">30 s</text>
+<path d="M290 299 H761.9879325817528" stroke="#a9420f" stroke-width="3"/>
+<circle cx="761.9879325817528" cy="299" r="6" fill="#a9420f"/>
+<text x="772.9879325817528" y="304" fill="#a9420f">84.427</text>
+</g></svg>
