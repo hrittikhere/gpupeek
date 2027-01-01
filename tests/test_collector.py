@@ -243,6 +243,7 @@ class Scheduling(unittest.TestCase):
             self.assertEqual(row["provisional"], recent)
             for d in row["devices"]:
                 self.assertEqual(("used" in d, "watts" in d, d["idle"]), (not recent,) * 3)
+                self.assertEqual(d.get("provisional", False), recent)
                 self.assertIn("capacity", d)
 
     def test_recent_replacement_has_no_confirmed_free_index(self):
@@ -365,6 +366,15 @@ class Scheduling(unittest.TestCase):
         ):
             first, data = cluster.collect(opts)
             self.assertEqual(first["partial"], 1)
+            self.assertNotIn("collection", first)
+            self.assertGreaterEqual(data["collection"]["inventoryMs"], 0)
+            stats = data["collection"]["exporters"]
+            self.assertEqual(stats["budgetMs"], 15000)
+            self.assertEqual(stats["targets"], 2)
+            # Both replies name exporter A. Its data cannot count for B.
+            self.assertEqual(stats["withDevices"], 1)
+            self.assertEqual(stats["failed"], 1)
+            self.assertLessEqual(stats["maxStartDelayMs"], stats["elapsedMs"])
             waits = {n["name"]: n.get("pending", False) for n in first["nodes"]}
             self.assertEqual(waits, {"worker": True, "dead": True, "a-cpu": False})
             self.assertFalse(any("pending" in n for n in data["nodes"]))
@@ -395,8 +405,13 @@ class Scheduling(unittest.TestCase):
                 with patch.object(cluster, "time", Mock(monotonic=lambda: next(clock))):
                     list(cluster.collect(opts))
                 self.assertEqual(sorted(fetched.values()), [3, limit])
+            opts.scrape_budget = 2
+            data = list(cluster.collect(opts))[-1]
+            self.assertEqual(data["collection"]["exporters"]["budgetMs"], 2000)
+            self.assertEqual(sorted(fetched.values()), [2, 2])
             opts.no_metrics = True
             (data,) = cluster.collect(opts)
+            self.assertIsNone(data["collection"]["exporters"])
             self.assertFalse(data["nodes"][0]["verified"])
             texts = [n["telemetry"] for n in data["nodes"]]
             self.assertEqual(texts, ["Device telemetry is off."] * 2 + [""])  # No GPU, no news

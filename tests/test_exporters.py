@@ -1,5 +1,6 @@
 """Anyone who can create a pod can pose as an exporter. These tests need no kubectl."""
 
+import concurrent.futures as cf
 import contextlib
 import gzip
 import io
@@ -18,7 +19,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from gpupeek import cluster, scrape
 from gpupeek.server import Server
@@ -449,6 +450,64 @@ class Fanout(unittest.TestCase):
         self.assertEqual(results["node"][0], [])
         self.assertIn("deadline", results["node"][1])
         self.assertFalse(results.read_at)
+        self.assertEqual(results.stats["expired"], 1)
+        self.assertEqual(results.stats["skipped"], 0)
+        self.assertIsNone(results.stats["meanReadMs"])
+        self.assertIsNone(results.stats["p95ReadMs"])
+        self.assertFalse(results.current["key"].ok)
+
+    def test_pool_saturation_preserves_health_of_unstarted_reads(self):
+        options = SimpleNamespace(
+            _exporter_health={"key": scrape.Health(ok=True, last_try=123, tls=True)}
+        )
+        results = scrape.Results(options)
+        queued = cf.Future()
+        with patch.object(scrape._POOL, "submit", return_value=queued):
+            scrape.parallel({"node": "key"}, results, self.fail, 0.02)
+        self.assertTrue(queued.cancelled())
+        self.assertIn("before the exporter read started", results["node"][1])
+        self.assertEqual(results.stats["skipped"], 1)
+        self.assertEqual(results.stats["expired"], 0)
+        self.assertEqual(results.stats["failed"], 0)
+        self.assertIsNone(results.stats["maxStartDelayMs"])
+        self.assertEqual(results.current["key"], scrape.Health(ok=True, last_try=123, tls=True))
+
+        def healthy(name, timeout, hint):
+            self.assertTrue(hint.ok and hint.tls)
+            return [{"id": 0}], ""
+
+        next_round = scrape.Results(options)
+        scrape.parallel({"node": "key"}, next_round, healthy, 1)
+        self.assertEqual(next_round.stats["withDevices"], 1)
+        self.assertEqual(next_round.stats["skipped"], 0)
+        self.assertGreaterEqual(next_round.stats["meanReadMs"], 0)
+        self.assertEqual(next_round.stats["meanReadMs"], next_round.stats["p95ReadMs"])
+        self.assertEqual(results["node"][0], [])
+
+    def test_gateway_failure_reports_only_sanitized_counts_and_preserves_health(self):
+        opts = SimpleNamespace(_exporter_health={"previous": scrape.Health(ok=True)})
+        results = scrape.Results(opts)
+        with (
+            patch.object(cluster, "gateway", side_effect=OSError("private-path")),
+            patch("sys.stderr"),
+        ):
+            cluster.telemetry(Mock(), "lab", 9400, {"node": ()}, results)
+        self.assertTrue(results.stats["gatewayFailed"])
+        self.assertEqual(results.stats["targets"], results.stats["skipped"])
+        self.assertEqual(results.stats["withDevices"], 0)
+        self.assertNotIn("private-path", repr(results))
+        self.assertNotIn("private-path", repr(results.stats))
+        self.assertTrue(opts._exporter_health["previous"].ok)
+
+    def test_skipped_round_does_not_evict_a_healthy_gateway(self):
+        gateways = Mock(return_value=contextlib.nullcontext("gate"))
+        results = scrape.Results(SimpleNamespace())
+        meta = {"namespace": "lab", "name": "dcgm-exporter"}
+        exports = {"node": (["node"], meta, 9400, 0.02)}
+        with patch.object(scrape._POOL, "submit", return_value=cf.Future()):
+            cluster.telemetry(Mock(), "lab", 9400, exports, results, gateways)
+        self.assertEqual(results.stats["skipped"], 1)
+        gateways.distrust.assert_not_called()
 
     def test_failed_hosts_get_recovery_capacity_without_blocking_healthy_work(self):
         keys = {i: i for i in range(96)}

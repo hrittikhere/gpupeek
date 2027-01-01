@@ -162,5 +162,5 @@ def collect(options):
                 time=now,
                 waiting=None,
                 nodes=list(rows.values()),
-                **({"partial": partial} if partial else {}),
+                **({"partial": partial} if partial else {"collection": {"exporters": found.stats}}),
             )

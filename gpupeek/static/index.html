@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/style.css" />
     <link rel="stylesheet" href="/history.css" />
     <link rel="stylesheet" href="/diagnostics.css" />
+    <link rel="stylesheet" href="/fleet.css" />
   </head>
   <body>
     <header>
@@ -18,6 +19,9 @@
       </div>
     </header>
     <main class="wrap">
+      <nav id="fleetNav" aria-label="Fleet" hidden>
+        <a href="/" id="fleetBack">Fleet overview</a>
+      </nav>
       <div class="title">
         <div>
           <h1 id="pageTitle">GPU availability</h1>
@@ -36,12 +40,20 @@
       <p id="notice"></p>
       <p class="spoken" id="said" role="status"></p>
       <p id="loading" role="status">Reading GPU inventory…</p>
+      <div id="fleetOverview" hidden></div>
       <section
         class="panel summary"
         id="summary"
         hidden
         aria-label="Cluster totals"
       ></section>
+      <section id="fleetHealth" hidden aria-labelledby="fleetHealthTitle"></section>
+      <details class="panel" id="sampleHealth" hidden>
+        <summary>
+          <strong>Collection health</strong><span id="sampleHealthState"></span>
+        </summary>
+        <div id="sampleHealthBody"></div>
+      </details>
       <div id="history" hidden></div>
       <section
         class="panel finder"
@@ -195,6 +207,7 @@
     </main>
     <script src="/history.js"></script>
     <script src="/diagnostics.js"></script>
+    <script src="/fleet.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

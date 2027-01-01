@@ -1,0 +1,63 @@
+{
+  "python": "3.14.7",
+  "platform": "Darwin",
+  "contexts": 4,
+  "period_s": 3,
+  "gpus_per_context": 44,
+  "rss_note": "Child RSS only. Shared pages count once per process. Not peak or unique memory.",
+  "runs": [
+    {
+      "watch": false,
+      "cold": {
+        "completed_contexts": 4,
+        "verified_gpus": 176,
+        "median_inventory_ms": 48.09,
+        "median_gateway_ms": 64.5,
+        "median_duration_ms": 116.84
+      },
+      "repeat": {
+        "completed_contexts": 4,
+        "verified_gpus": 176,
+        "median_inventory_ms": 62.23,
+        "median_gateway_ms": 0.3,
+        "median_duration_ms": 73.06
+      },
+      "requests": {
+        "lists": 16,
+        "metrics": 88
+      },
+      "idle_after_repeat": {
+        "children": 8,
+        "summed_rss_mib": 239.81
+      },
+      "shutdown_ms": 96.44
+    },
+    {
+      "watch": true,
+      "cold": {
+        "completed_contexts": 4,
+        "verified_gpus": 176,
+        "median_inventory_ms": 71.56,
+        "median_gateway_ms": 86.69,
+        "median_duration_ms": 178.67
+      },
+      "repeat": {
+        "completed_contexts": 4,
+        "verified_gpus": 176,
+        "median_inventory_ms": 0.79,
+        "median_gateway_ms": 0.39,
+        "median_duration_ms": 15.06
+      },
+      "requests": {
+        "lists": 8,
+        "watches": 8,
+        "metrics": 88
+      },
+      "idle_after_repeat": {
+        "children": 16,
+        "summed_rss_mib": 579.75
+      },
+      "shutdown_ms": 111.39
+    }
+  ]
+}

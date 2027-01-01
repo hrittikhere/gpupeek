@@ -1,0 +1,182 @@
+{
+  "python": "3.14.7",
+  "time_scale": 20,
+  "context_workers_per_pool": 4,
+  "exporter_workers_per_pool": 32,
+  "exporters_per_context": 11,
+  "gpus_per_context": 44,
+  "attempts_per_context": 3,
+  "modeled_interval_s": 60.0,
+  "modeled_scrape_budget_s": 15.0,
+  "modeled_mean_delay_s": 2.1,
+  "cases": [
+    {
+      "contexts": 44,
+      "pools": 2,
+      "injected_timeout": false,
+      "attempts": 132,
+      "failed": 0,
+      "complete": 132,
+      "incomplete_peer_rounds": 0,
+      "complete_on_retry": null,
+      "expected_gpu_observations": 5808,
+      "measurements": {
+        "utilCount": 5808,
+        "memoryCount": 5808,
+        "powerCount": 5808,
+        "temperatureCount": 5808,
+        "nvlinkCount": 5808
+      },
+      "exporters": {
+        "withDevices": 1452,
+        "expired": 0,
+        "failed": 0,
+        "skipped": 0
+      },
+      "p95_lag_ms": 9.17,
+      "p95_scheduled_to_complete_ms": 151.05,
+      "p95_scheduled_to_complete_modeled_seconds": 3.021,
+      "past_next_tick": 0
+    },
+    {
+      "contexts": 80,
+      "pools": 2,
+      "injected_timeout": false,
+      "attempts": 240,
+      "failed": 0,
+      "complete": 240,
+      "incomplete_peer_rounds": 0,
+      "complete_on_retry": null,
+      "expected_gpu_observations": 10560,
+      "measurements": {
+        "utilCount": 10560,
+        "memoryCount": 10560,
+        "powerCount": 10560,
+        "temperatureCount": 10560,
+        "nvlinkCount": 10560
+      },
+      "exporters": {
+        "withDevices": 2640,
+        "expired": 0,
+        "failed": 0,
+        "skipped": 0
+      },
+      "p95_lag_ms": 6.37,
+      "p95_scheduled_to_complete_ms": 147.4,
+      "p95_scheduled_to_complete_modeled_seconds": 2.948,
+      "past_next_tick": 0
+    },
+    {
+      "contexts": 90,
+      "pools": 2,
+      "injected_timeout": false,
+      "attempts": 270,
+      "failed": 0,
+      "complete": 270,
+      "incomplete_peer_rounds": 0,
+      "complete_on_retry": null,
+      "expected_gpu_observations": 11880,
+      "measurements": {
+        "utilCount": 11880,
+        "memoryCount": 11880,
+        "powerCount": 11880,
+        "temperatureCount": 11880,
+        "nvlinkCount": 11880
+      },
+      "exporters": {
+        "withDevices": 2970,
+        "expired": 0,
+        "failed": 0,
+        "skipped": 0
+      },
+      "p95_lag_ms": 10.03,
+      "p95_scheduled_to_complete_ms": 152.35,
+      "p95_scheduled_to_complete_modeled_seconds": 3.047,
+      "past_next_tick": 0
+    },
+    {
+      "contexts": 90,
+      "pools": 1,
+      "injected_timeout": false,
+      "attempts": 270,
+      "failed": 0,
+      "complete": 270,
+      "incomplete_peer_rounds": 0,
+      "complete_on_retry": null,
+      "expected_gpu_observations": 11880,
+      "measurements": {
+        "utilCount": 11880,
+        "memoryCount": 11880,
+        "powerCount": 11880,
+        "temperatureCount": 11880,
+        "nvlinkCount": 11880
+      },
+      "exporters": {
+        "withDevices": 2970,
+        "expired": 0,
+        "failed": 0,
+        "skipped": 0
+      },
+      "p95_lag_ms": 1546.8,
+      "p95_scheduled_to_complete_ms": 1700.57,
+      "p95_scheduled_to_complete_modeled_seconds": 34.011,
+      "past_next_tick": 0
+    },
+    {
+      "contexts": 90,
+      "pools": 2,
+      "injected_timeout": true,
+      "attempts": 270,
+      "failed": 1,
+      "complete": 269,
+      "incomplete_peer_rounds": 0,
+      "complete_on_retry": true,
+      "expected_gpu_observations": 11880,
+      "measurements": {
+        "utilCount": 11836,
+        "memoryCount": 11836,
+        "powerCount": 11836,
+        "temperatureCount": 11836,
+        "nvlinkCount": 11836
+      },
+      "exporters": {
+        "withDevices": 2959,
+        "expired": 0,
+        "failed": 0,
+        "skipped": 0
+      },
+      "p95_lag_ms": 9.82,
+      "p95_scheduled_to_complete_ms": 151.8,
+      "p95_scheduled_to_complete_modeled_seconds": 3.036,
+      "past_next_tick": 0
+    },
+    {
+      "contexts": 90,
+      "pools": 1,
+      "injected_timeout": true,
+      "attempts": 270,
+      "failed": 1,
+      "complete": 269,
+      "incomplete_peer_rounds": 0,
+      "complete_on_retry": true,
+      "expected_gpu_observations": 11880,
+      "measurements": {
+        "utilCount": 11836,
+        "memoryCount": 11836,
+        "powerCount": 11836,
+        "temperatureCount": 11836,
+        "nvlinkCount": 11836
+      },
+      "exporters": {
+        "withDevices": 2959,
+        "expired": 0,
+        "failed": 0,
+        "skipped": 0
+      },
+      "p95_lag_ms": 1727.5,
+      "p95_scheduled_to_complete_ms": 1885.28,
+      "p95_scheduled_to_complete_modeled_seconds": 37.706,
+      "past_next_tick": 0
+    }
+  ]
+}
