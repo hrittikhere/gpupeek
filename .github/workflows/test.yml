@@ -31,3 +31,4 @@ jobs:
         env:
           PYTHON: python
       - run: cd "$RUNNER_TEMP" && gpupeek --demo --once
+      - run: cd "$RUNNER_TEMP" && gpupeek --demo-fleet --once
