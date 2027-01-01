@@ -1,4 +1,6 @@
 include CONTRIBUTING.md
 include docs/images/*.png
 include tests/*.py tests/*.mjs
+include tests/container-smoke.sh
 include benchmarks/*.md benchmarks/*.cjs benchmarks/*.py benchmarks/results/*.json
+recursive-include benchmarks/comparison *.md *.py *.json *.csv *.svg *.sha256

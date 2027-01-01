@@ -9,7 +9,7 @@ Find available GPUs, inspect a pod's devices side by side and see which GPU is f
 | [Direct DCGM](#connect-directly-to-dcgm-exporter) | Device activity, VRAM, temperature, power, NVLink and available workload labels | One reachable exporter URL per node |
 | [Offline demo](#try-it-in-30-seconds) | A fictional cluster, usage history and a multi-GPU performance gap | Python only |
 
-[See the v0.3.0 benchmarks](#performance-benchmarks) · [Metric reference](#metric-reference) · [Run in a container](#run-in-a-container) · [Local history](#record-usage-locally) · [Move the history](#move-the-history)
+[See the performance benchmarks](#performance-benchmarks) · [Metric reference](#metric-reference) · [Run in a container](#run-in-a-container) · [Local history](#record-usage-locally) · [Move the history](#move-the-history)
 
 ## Try it in 30 seconds
 
@@ -21,7 +21,14 @@ python3 -m gpupeek --demo
 
 Open [127.0.0.1:8794](http://127.0.0.1:8794/) if your browser doesn't open automatically. Press Ctrl-C to stop.
 
-Without Python, run the same demo from the [container image](#run-in-a-container).
+To try the six fictional clusters from the v0.4.0 wheel, run these commands in a virtual environment from the directory containing the wheel.
+
+```sh
+python -m pip install ./gpupeek-0.4.0-py3-none-any.whl
+gpupeek --demo-fleet
+```
+
+Without Python, run the single-cluster demo from the [container image](#run-in-a-container).
 
 ```sh
 docker run --rm -p 127.0.0.1:8794:8794 ghcr.io/hrittikhere/gpupeek --demo
@@ -122,7 +129,7 @@ The demo notebook holds **19 GiB** even after 15 minutes of zero utilization. It
 
 ## Performance benchmarks
 
-### Current checkout at 30 and 60 seconds
+### Synthetic benchmarks at 30 and 60 seconds
 
 The [30-second collector](#collect-more-frequently) doubles the number of observations per minute. For **512 simulated GPUs**, GPUpeek served 24 hours of utilization, VRAM and power charts in **2.742 ms median** at that resolution. The SQLite file grew from 17.96 to 35.95 MiB for the 24-hour fixture plus 20 minutes of preceding data.
 
